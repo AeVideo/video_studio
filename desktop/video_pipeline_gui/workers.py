@@ -8,6 +8,7 @@ scenes_to_shots, pexels_matcher, assemble_video.
 """
 
 import os
+import re
 import sys
 import json
 import tempfile
@@ -83,6 +84,163 @@ class CaseScrapeWorker(QThread):
             self.finished_ok.emit(False, f"Ошибка скачивания дела: {e}")
 
 
+class CasePdfDownloadWorker(QThread):
+    """Шаг 1 из 2: только скачивание PDF выбранных томов + подсчёт страниц (без OCR).
+    Результат — dict {"pdf_paths": [...], "page_counts": {pdf_path: int}} для
+    VolumeRangeScreen.set_volumes()."""
+    log_line = pyqtSignal(str)
+    finished_ok = pyqtSignal(bool, object)  # success, dict или сообщение об ошибке
+
+    def __init__(self, case_url, out_dir, selected_indices=None, parent=None):
+        super().__init__(parent)
+        self.case_url = case_url
+        self.out_dir = out_dir
+        self.selected_indices = selected_indices
+
+    def run(self):
+        try:
+            self.log_line.emit(f"Скачиваю PDF выбранных томов: {self.case_url}")
+            pdf_paths = fbi_vault_scraper.download_case_pdfs(
+                self.case_url, self.out_dir,
+                selected_indices=self.selected_indices,
+                on_progress=lambda pct, msg: self.log_line.emit(msg),
+            )
+            page_counts = {}
+            for p in pdf_paths:
+                try:
+                    page_counts[p] = fbi_vault_scraper.count_pdf_pages(p)
+                except Exception as e:
+                    self.log_line.emit(f"Не удалось посчитать страницы {os.path.basename(p)}: {e}")
+                    page_counts[p] = 1
+            self.finished_ok.emit(True, {"pdf_paths": pdf_paths, "page_counts": page_counts})
+        except Exception as e:
+            self.finished_ok.emit(False, f"Ошибка скачивания PDF: {e}")
+
+
+class CaseOcrWorker(QThread):
+    """Шаг 2 из 2: OCR выбранных диапазонов уже скачанных PDF -> combined_source.txt.
+
+    page_ranges_per_pdf:    {pdf_path: [(start, end), ...]}  1-based, включительно
+    narrative_role_per_pdf: {pdf_path: str}"""
+    log_line = pyqtSignal(str)
+    finished_ok = pyqtSignal(bool, str)  # success, путь к combined_source.txt или ошибка
+
+    def __init__(self, pdf_paths, out_dir, page_ranges_per_pdf=None,
+                 narrative_role_per_pdf=None, remote_ocr=None, parent=None):
+        super().__init__(parent)
+        self.remote_ocr = remote_ocr  # remote_ocr.RemoteOcr или None
+        self.pdf_paths = pdf_paths
+        self.out_dir = out_dir
+        self.page_ranges_per_pdf = page_ranges_per_pdf
+        self.narrative_role_per_pdf = narrative_role_per_pdf
+
+    def run(self):
+        try:
+            out_txt = os.path.join(self.out_dir, "combined_source.txt")
+            if self.remote_ocr is not None:
+                # Проверяем до начала долгого прогона: лучше сразу понятная ошибка,
+                # чем тихий откат на tesseract. Пусто в поле адреса = локальный tesseract.
+                info = self.remote_ocr.health()
+                self.log_line.emit(f"OCR-сервер доступен: {info}")
+            self.log_line.emit("Запускаю OCR выбранных страниц...")
+            fbi_vault_scraper.extract_corpus_from_pdfs(
+                self.pdf_paths, out_txt,
+                page_ranges_per_pdf=self.page_ranges_per_pdf,
+                narrative_role_per_pdf=self.narrative_role_per_pdf,
+                on_progress=lambda pct, msg: self.log_line.emit(msg),
+                remote_ocr=self.remote_ocr,
+            )
+            self.finished_ok.emit(True, out_txt)
+        except Exception as e:
+            self.finished_ok.emit(False, f"Ошибка OCR: {e}")
+
+
+# ---------- автопроверка качества combined_source.txt ----------
+
+# Считаем ТОЛЬКО маркеры нечитаемых страниц ("[[пропуск: страница N нечитаема]]").
+# Маркер "[[--- пропуск: страницы A–B не входили в выбранный диапазон ---]]" —
+# осознанный разрыв между блоками, это не потеря качества, в долю не входит.
+SOURCE_SKIP_SHARE_WARN = 0.30         # общая доля нечитаемых страниц
+SOURCE_VOLUME_SKIP_SHARE_WARN = 0.50  # худший том (если в нём >= 5 запрошенных страниц)
+SOURCE_MIN_CHARS = 3000               # меньше — сценарий не из чего писать
+
+_UNREADABLE_RE = re.compile(r"\[\[\s*пропуск:\s*страница\s+\d+\s+нечитаема\s*\]\]", re.IGNORECASE)
+_ANY_MARKER_RE = re.compile(r"\[\[[^\]]*пропуск[^\]]*\]\]", re.IGNORECASE)
+_VOLUME_HDR_RE = re.compile(r"^--- (.+?) ---$", re.MULTILINE)
+_ROLE_LINE_RE = re.compile(r"^\[NARRATIVE_ROLE:.*\]$", re.MULTILINE)
+
+
+def requested_pages_by_title(page_ranges_per_pdf):
+    """{pdf_path: [(s,e),...]} -> {"part_001": число запрошенных страниц} —
+    ключи совпадают с заголовками "--- part_001 ---" в combined_source.txt."""
+    out = {}
+    for pdf_path, ranges in (page_ranges_per_pdf or {}).items():
+        title = os.path.splitext(os.path.basename(pdf_path))[0]
+        out[title] = sum(e - s + 1 for s, e in ranges)
+    return out
+
+
+def assess_source_quality(path, requested_pages=None):
+    """Возвращает dict: unreadable, requested, skip_share, worst_title, worst_share,
+    text_chars, ok, reason.
+
+    skip_share = нечитаемые страницы / запрошенные страницы (requested_pages —
+    результат requested_pages_by_title). Страницы в самом тексте не разделены,
+    поэтому знаменатель берём из запрошенных диапазонов, а не из файла.
+    Томы с текстовым слоем читаются целиком без маркеров, так что доля
+    может слегка занижаться — не завышаться."""
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    hdrs = list(_VOLUME_HDR_RE.finditer(text))
+    sections = {}
+    for i, h in enumerate(hdrs):
+        end = hdrs[i + 1].start() if i + 1 < len(hdrs) else len(text)
+        sections[h.group(1)] = text[h.end():end]
+    if not sections:
+        sections = {"": text}
+
+    total_unreadable = total_requested = 0
+    worst_title, worst_share = "", 0.0
+    for title, body in sections.items():
+        unreadable = len(_UNREADABLE_RE.findall(body))
+        req = (requested_pages or {}).get(title, 0)
+        denom = max(req, unreadable)
+        total_unreadable += unreadable
+        total_requested += denom
+        if denom >= 5 and unreadable / denom > worst_share:
+            worst_title, worst_share = title, unreadable / denom
+
+    share = (total_unreadable / total_requested) if total_requested else 0.0
+
+    clean = _ANY_MARKER_RE.sub("", _ROLE_LINE_RE.sub("", _VOLUME_HDR_RE.sub("", text)))
+    text_chars = len(clean.strip())
+
+    ok, reason = True, ""
+    if text_chars < SOURCE_MIN_CHARS:
+        ok, reason = False, f"в источнике всего {text_chars} символов текста"
+    elif share > SOURCE_SKIP_SHARE_WARN:
+        ok, reason = False, (f"нечитаемо {total_unreadable} из {total_requested} запрошенных страниц "
+                             f"({share:.0%}, порог {SOURCE_SKIP_SHARE_WARN:.0%})")
+    elif worst_share > SOURCE_VOLUME_SKIP_SHARE_WARN:
+        ok, reason = False, f"том {worst_title}: нечитаемо {worst_share:.0%} страниц"
+    return {
+        "unreadable": total_unreadable, "requested": total_requested, "skip_share": share,
+        "worst_title": worst_title, "worst_share": worst_share,
+        "text_chars": text_chars, "ok": ok, "reason": reason,
+    }
+
+
+def combine_narrative_roles(roles):
+    """{part_title: role} -> одна строка для write_script_for_story(narrative_role=...).
+    Названия томов совпадают с заголовками '--- part_001 ---' в источнике, так что
+    модель видит, к какому куску материала относится каждая роль. Пусто -> None."""
+    if not roles:
+        return None
+    parts = "; ".join(f"{title}: {role}" for title, role in roles.items())
+    return f"роли томов (названия — как в заголовках источника): {parts}"
+
+
 class ScriptWorker(QThread):
     """Источник -> истории (бэклог) + сценарий первой истории."""
     log_line = pyqtSignal(str)
@@ -120,6 +278,7 @@ class ScriptWorker(QThread):
                 story=first, source_text=book_text, duration_minutes=self.duration_minutes,
                 language=self.language, client=client, content_mode=self.content_mode,
                 chars_per_minute=chars_per_minute,
+                narrative_role=combine_narrative_roles(book_to_script.extract_narrative_roles(book_text)),
             )
 
             script_path = os.path.join(self.out_dir, "script.json")

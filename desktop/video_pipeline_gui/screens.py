@@ -1,10 +1,9 @@
 """
 gui/screens.py
 
-Шесть экранов линейного wizard'а. Каждый экран не запускает воркеров сам —
-только эмитит сигналы наверх, в MainWindow, который владеет ProjectManifest
-и всеми QThread-воркерами. Так экраны остаются простыми и без побочных
-эффектов, вся оркестрация — в одном месте.
+Шесть экранов линейного wizard'а + новый экран выбора диапазона OCR/роли тома.
+Каждый экран не запускает воркеров сам — только эмитит сигналы наверх, в
+MainWindow, который владеет ProjectManifest и всеми QThread-воркерами.
 """
 
 import json
@@ -14,18 +13,66 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox,
     QSpinBox, QPushButton, QTextEdit, QFileDialog, QProgressBar,
     QListWidget, QListWidgetItem, QMessageBox, QApplication, QAbstractItemView,
-    QCheckBox,
+    QCheckBox, QScrollArea, QFrame, QSizePolicy,
 )
-from PyQt5.QtCore import pyqtSignal, Qt, QSize
+from PyQt5.QtCore import pyqtSignal, Qt, QSize, QSettings
 from PyQt5.QtGui import QIcon, QPixmap
 
 
 # ---------- 1. Новый проект ----------
 
+# Все доступные content_mode — синхронизировано с book_to_script.py
+CONTENT_MODES = [
+    ("documentary",        "Документальное расследование"),
+    ("trailer",            "Трейлер — короткий обзор всего дела"),
+    ("series_intro",       "Серия: начало — завязка"),
+    ("series_part",        "Серия: продолжение — интрига нарастает"),
+    ("series_finale",      "Серия: финал — дело раскрыто"),
+    ("series_finale_open", "Серия: финал — дело не раскрыто, теории"),
+    ("book_intro",         "Книга: первая часть"),
+    ("book_part",          "Книга: продолжение"),
+    ("book_finale",        "Книга: финал"),
+    ("historical",         "Историческое повествование"),
+    ("storytelling",       "Сторителлинг — художественный пересказ"),
+]
+
+# Варианты роли тома для выпадающего списка в VolumeRangeScreen
+NARRATIVE_ROLE_PRESETS = [
+    ("",
+     "— не задано —"),
+    ("Начало дела: познакомить зрителя с главными участниками и эпохой. "
+     "Создать атмосферу тревоги и загадки. Закончить на открытом вопросе — "
+     "намёке на то, что будет раскрыто дальше.",
+     "Начало — знакомство и интрига"),
+    ("Продолжение: зритель уже знает участников. Напомни где остановились "
+     "(одна фраза). Туман сгущается — появляются новые факты, но больше "
+     "вопросов чем ответов. Интрига нарастает с каждой сценой. "
+     "Закончить острее чем предыдущая часть.",
+     "Продолжение — туман сгущается"),
+    ("Финал, дело раскрыто: все нити сходятся. Дай зрителю удовлетворение "
+     "— ответы на вопросы, которые строились на протяжении всей серии. "
+     "Последний поворот должен быть самым сильным моментом серии.",
+     "Финал — развязка"),
+    ("Финал, дело не раскрыто: все улики собраны, но узел не завязан. "
+     "Дай ощущение что расследование проделано полностью, но правда скрыта "
+     "намеренно или утеряна навсегда. Завершай версиями и осторожными "
+     "допущениями — теории заговора уместны если хоть косвенно подкреплены "
+     "материалом. Финал: не 'мы не знаем', а 'вот что мы знаем — и именно "
+     "поэтому это пугает'.",
+     "Финал — нераскрытое дело, теории"),
+    ("Трейлер: короткий захватывающий обзор всего дела. Не раскрывай "
+     "развязку даже если она есть — это реклама серии, не её пересказ. "
+     "Каждое предложение должно усиливать желание узнать продолжение. "
+     "Финал: вопрос без ответа или шокирующий факт без объяснения.",
+     "Трейлер — обзор с интригой"),
+]
+
+
 class NewProjectScreen(QWidget):
     create_requested = pyqtSignal(str, str, int, str, str)      # book_path, language, duration_minutes, content_mode, aspect_ratio
     browse_archive_requested = pyqtSignal(str, int, str, str)   # language, duration_minutes, content_mode, aspect_ratio
     resume_requested = pyqtSignal(str)                          # project_dir
+    flow_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -78,8 +125,9 @@ class NewProjectScreen(QWidget):
 
         layout.addWidget(QLabel("Режим контента:"))
         self.content_mode = QComboBox()
-        self.content_mode.addItems(["documentary", "historical", "storytelling"])
-        self.content_mode.setCurrentText("documentary")
+        for key, label in CONTENT_MODES:
+            self.content_mode.addItem(label, key)
+        self.content_mode.setCurrentIndex(0)  # documentary
         layout.addWidget(self.content_mode)
 
         layout.addWidget(QLabel("Соотношение сторон:"))
@@ -91,10 +139,16 @@ class NewProjectScreen(QWidget):
         self.create_btn.clicked.connect(self._on_create)
         layout.addWidget(self.create_btn)
 
+        layout.addSpacing(12)
+
+        self.flow_btn = QPushButton("🎬  Flow / Veo 3.1 — генерация видео")
+        self.flow_btn.setToolTip("Открыть экран управления Flow-аккаунтами и генерации клипов через Veo 3.1 Lite")
+        self.flow_btn.clicked.connect(self.flow_requested.emit)
+        layout.addWidget(self.flow_btn)
+
         layout.addStretch()
 
     def set_recent_projects(self, projects: list):
-        """projects: [{"project_dir":..., "label":..., "stage":..., "status":...}, ...]"""
         self._recent_projects = projects
         self.recent_list.clear()
         for p in projects:
@@ -115,7 +169,9 @@ class NewProjectScreen(QWidget):
     def _on_source_type_changed(self, index):
         is_archive = index == 1
         self.book_row_widget.setVisible(not is_archive)
-        self.create_btn.setText("Выбрать дело из архива" if is_archive else "Создать проект и написать сценарий")
+        self.create_btn.setText(
+            "Выбрать дело из архива" if is_archive else "Создать проект и написать сценарий"
+        )
 
     def _browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "Выберите источник", "", "Текст (*.txt)")
@@ -126,17 +182,16 @@ class NewProjectScreen(QWidget):
         if self.source_type.currentIndex() == 1:
             self.browse_archive_requested.emit(
                 self.language.currentText(), self.duration.value(),
-                self.content_mode.currentText(), self.aspect_ratio.currentText(),
+                self.content_mode.currentData(), self.aspect_ratio.currentText(),
             )
             return
-
         book_path = self.book_path_edit.text().strip()
         if not book_path or not os.path.exists(book_path):
             QMessageBox.warning(self, "Проверьте путь", "Файл источника не найден.")
             return
         self.create_requested.emit(
             book_path, self.language.currentText(), self.duration.value(),
-            self.content_mode.currentText(), self.aspect_ratio.currentText(),
+            self.content_mode.currentData(), self.aspect_ratio.currentText(),
         )
 
 
@@ -172,7 +227,8 @@ class CaseBrowserScreen(QWidget):
         row.addWidget(use_btn)
         layout.addLayout(row)
 
-        self._index = []  # список {"title":..., "url":...}
+        self._index = []
+        self._current_matches = []
 
     def set_index(self, index):
         self._index = index
@@ -211,11 +267,10 @@ class CaseBrowserScreen(QWidget):
 # ---------- 1в. Выбор томов дела перед скачиванием ----------
 
 class VolumeSelectionScreen(QWidget):
-    """Показывается ПОСЛЕ выбора дела, но ДО любого скачивания/OCR — список
-    томов приходит быстро (только HTML-страница дела, без PDF), пользователь
-    отмечает нужные тома и задаёт лимит страниц OCR на том, и только тогда
-    стартует реальная загрузка."""
-    download_requested = pyqtSignal(list, int)  # selected_indices (1-based), max_ocr_pages
+    """Экран 1 из 2 для FBI Vault: только выбор томов и кнопка скачать.
+    Никаких настроек OCR здесь нет — они появятся на VolumeRangeScreen
+    ПОСЛЕ того как PDF скачаны и посчитаны страницы."""
+    download_requested = pyqtSignal(list)   # selected_indices (1-based)
     back_requested = pyqtSignal()
 
     def __init__(self, parent=None):
@@ -241,16 +296,6 @@ class VolumeSelectionScreen(QWidget):
         select_row.addStretch()
         layout.addLayout(select_row)
 
-        ocr_row = QHBoxLayout()
-        ocr_row.addWidget(QLabel("Страниц OCR на том (для больших сканов):"))
-        self.max_ocr_pages = QSpinBox()
-        self.max_ocr_pages.setRange(0, 1000)
-        self.max_ocr_pages.setValue(15)
-        self.max_ocr_pages.setSpecialValueText("без ограничения")
-        ocr_row.addWidget(self.max_ocr_pages)
-        ocr_row.addStretch()
-        layout.addLayout(ocr_row)
-
         btn_row = QHBoxLayout()
         back_btn = QPushButton("Назад")
         back_btn.clicked.connect(self.back_requested.emit)
@@ -261,7 +306,7 @@ class VolumeSelectionScreen(QWidget):
         btn_row.addWidget(self.download_btn)
         layout.addLayout(btn_row)
 
-        self._volumes = []  # [{"title":..., "url":...}, ...] в порядке из fbi_vault_scraper
+        self._volumes = []
 
     def set_loading(self):
         self.status_label.setText("Загружаю список томов...")
@@ -294,18 +339,259 @@ class VolumeSelectionScreen(QWidget):
             if self.volumes_list.item(i).checkState() == Qt.Checked
         ]
         if not selected_indices:
-            QMessageBox.warning(self, "Выберите тома", "Отметьте хотя бы один том для скачивания.")
+            QMessageBox.warning(self, "Выберите тома", "Отметьте хотя бы один том.")
             return
-        # Немедленно блокируем кнопку — без этого повторный клик до появления
-        # прогресса (а прогресса тут не видно, только лог) запускает второй
-        # параллельный CaseScrapeWorker поверх первого, и оба пишут в один и
-        # тот же combined_source.txt, затирая друг друга. main_window.py
-        # включит кнопку обратно в _on_case_scraped(), когда воркер завершится.
         self.download_btn.setEnabled(False)
         self.status_label.setText("Скачиваю материалы дела — это может занять несколько минут...")
-        max_pages = self.max_ocr_pages.value()
-        max_pages = None if max_pages == 0 else max_pages  # 0 = "без ограничения"
-        self.download_requested.emit(selected_indices, max_pages)
+        self.download_requested.emit(selected_indices)
+
+
+# ---------- 1г. Выбор диапазона OCR и роли тома (новый экран) ----------
+
+class _VolumeRangeRow(QWidget):
+    """Одна строка для одного тома: заголовок, всего страниц,
+    откуда сканировать, сколько страниц, роль в нарративе + текстовое поле."""
+
+    def __init__(self, pdf_path: str, title: str, total_pages: int, parent=None):
+        super().__init__(parent)
+        self.pdf_path = pdf_path
+        self.total_pages = total_pages
+
+        # Рамка вокруг каждого тома
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 8)
+
+        frame = QFrame()
+        frame.setFrameShape(QFrame.StyledPanel)
+        frame_layout = QVBoxLayout(frame)
+        frame_layout.setContentsMargins(8, 6, 8, 6)
+        frame_layout.setSpacing(4)
+
+        # Заголовок + счётчик страниц
+        header_row = QHBoxLayout()
+        title_lbl = QLabel(f"<b>{title}</b>")
+        title_lbl.setWordWrap(True)
+        pages_lbl = QLabel(f"Всего страниц: {total_pages}")
+        pages_lbl.setStyleSheet("color: #555;")
+        header_row.addWidget(title_lbl, stretch=3)
+        header_row.addWidget(pages_lbl, stretch=1, alignment=Qt.AlignRight)
+        frame_layout.addLayout(header_row)
+
+        # Сегмент + количество страниц
+        range_row = QHBoxLayout()
+        range_row.addWidget(QLabel("Сканировать:"))
+
+        self.segment_combo = QComboBox()
+        self.segment_combo.addItem("Начало", "start")
+        self.segment_combo.addItem("Середина", "middle")
+        self.segment_combo.addItem("Конец", "end")
+        self.segment_combo.addItem("Равномерно (нач/сер/кон)", "mixed")
+        range_row.addWidget(self.segment_combo)
+
+        range_row.addWidget(QLabel("страниц:"))
+        self.pages_spin = QSpinBox()
+        self.pages_spin.setRange(1, total_pages)
+        default = min(15, total_pages)
+        self.pages_spin.setValue(default)
+        range_row.addWidget(self.pages_spin)
+
+        self.selected_lbl = QLabel()
+        self._update_selected_label()
+        self.pages_spin.valueChanged.connect(self._update_selected_label)
+        self.segment_combo.currentIndexChanged.connect(self._update_selected_label)
+        range_row.addWidget(self.selected_lbl)
+        range_row.addStretch()
+        frame_layout.addLayout(range_row)
+
+        # Роль тома: выпадающий список + редактируемое текстовое поле
+        frame_layout.addWidget(QLabel("Роль этого тома в серии:"))
+
+        self.role_preset = QComboBox()
+        for role_text, label in NARRATIVE_ROLE_PRESETS:
+            self.role_preset.addItem(label, role_text)
+        self.role_preset.currentIndexChanged.connect(self._on_preset_changed)
+        frame_layout.addWidget(self.role_preset)
+
+        self.role_edit = QTextEdit()
+        self.role_edit.setPlaceholderText(
+            "Опишите роль этого тома в серии для ДипСика (что акцентировать, "
+            "какой тон, что раскрывать, а что оставить в тумане)..."
+        )
+        self.role_edit.setMaximumHeight(80)
+        frame_layout.addWidget(self.role_edit)
+
+        outer.addWidget(frame)
+
+    def _update_selected_label(self):
+        n = self.pages_spin.value()
+        seg = self.segment_combo.currentData()
+        if seg == "mixed":
+            chunk = max(1, n // 3)
+            self.selected_lbl.setText(
+                f"≈{chunk}+{n - chunk*2}+{chunk} стр."
+            )
+        else:
+            self.selected_lbl.setText(f"выбрано: {n} стр.")
+
+    def _on_preset_changed(self, index):
+        role_text = self.role_preset.currentData()
+        # Предзаполняем поле текстом пресета — пользователь может дописать
+        self.role_edit.setPlainText(role_text)
+
+    def get_segment(self) -> str:
+        return self.segment_combo.currentData()
+
+    def get_page_count(self) -> int:
+        return self.pages_spin.value()
+
+    def get_narrative_role(self) -> str:
+        return self.role_edit.toPlainText().strip()
+
+
+class VolumeRangeScreen(QWidget):
+    """Экран 2 из 2 для FBI Vault: появляется ПОСЛЕ скачивания PDF.
+    Показывает реальное число страниц каждого тома (посчитано через pdfplumber)
+    и даёт выбрать откуда и сколько сканировать + роль тома в нарративе."""
+
+    # pdf_paths, page_ranges_per_pdf, narrative_role_per_pdf
+    ocr_requested = pyqtSignal(list, dict, dict)
+    back_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("<b>Настройка OCR — диапазоны страниц и роль томов</b>"))
+
+        self.status_label = QLabel("")
+        layout.addWidget(self.status_label)
+
+        # Прокручиваемая область для строк томов
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        self._rows_widget = QWidget()
+        self._rows_layout = QVBoxLayout(self._rows_widget)
+        self._rows_layout.setAlignment(Qt.AlignTop)
+        scroll.setWidget(self._rows_widget)
+        layout.addWidget(scroll, stretch=1)
+
+        # Удалённый OCR (блокнот colab_ocr_server.ipynb): адрес и токен печатаются в конце его
+        # второй ячейки. Пустой адрес = локальный tesseract, как раньше.
+        self._qs = QSettings("biblioteka", "video_studio")
+        server_row = QHBoxLayout()
+        server_row.addWidget(QLabel("OCR-сервер:"))
+        self.ocr_url_edit = QLineEdit(self._qs.value("ocr_server_url", ""))
+        self.ocr_url_edit.setPlaceholderText("https://….trycloudflare.com  (пусто = локальный tesseract)")
+        self.ocr_token_edit = QLineEdit(self._qs.value("ocr_server_token", ""))
+        self.ocr_token_edit.setPlaceholderText("токен")
+        self.ocr_token_edit.setEchoMode(QLineEdit.Password)
+        self.ocr_check_btn = QPushButton("Проверить")
+        self.ocr_check_btn.clicked.connect(self._on_check_server)
+        server_row.addWidget(self.ocr_url_edit, stretch=3)
+        server_row.addWidget(self.ocr_token_edit, stretch=1)
+        server_row.addWidget(self.ocr_check_btn)
+        layout.addLayout(server_row)
+        self.ocr_server_label = QLabel("")
+        layout.addWidget(self.ocr_server_label)
+
+        # Качество OCR — общая оценка перед запуском
+        self.quality_label = QLabel("")
+        self.quality_label.setWordWrap(True)
+        layout.addWidget(self.quality_label)
+
+        btn_row = QHBoxLayout()
+        back_btn = QPushButton("Назад")
+        back_btn.clicked.connect(self.back_requested.emit)
+        self.start_btn = QPushButton("Начать OCR и собрать текст")
+        self.start_btn.clicked.connect(self._on_start_clicked)
+        self.start_btn.setEnabled(False)
+        btn_row.addWidget(back_btn)
+        btn_row.addWidget(self.start_btn)
+        layout.addLayout(btn_row)
+
+        self._rows: list[_VolumeRangeRow] = []
+        self._pdf_paths: list[str] = []
+
+    def set_volumes(self, pdf_paths: list, page_counts: dict):
+        """Вызывается из MainWindow после скачивания PDF и подсчёта страниц.
+        pdf_paths — список путей к скачанным PDF (в порядке томов).
+        page_counts — {pdf_path: int}."""
+        self._pdf_paths = pdf_paths
+
+        # Очищаем предыдущие строки
+        for row in self._rows:
+            row.deleteLater()
+        self._rows = []
+
+        if not pdf_paths:
+            self.status_label.setText("Нет скачанных PDF.")
+            self.start_btn.setEnabled(False)
+            return
+
+        for pdf_path in pdf_paths:
+            title = os.path.splitext(os.path.basename(pdf_path))[0]
+            total = page_counts.get(pdf_path, 1)
+            row = _VolumeRangeRow(pdf_path, title, total)
+            self._rows_layout.addWidget(row)
+            self._rows.append(row)
+
+        self.status_label.setText(
+            f"Скачано томов: {len(pdf_paths)}. "
+            f"Выберите диапазон страниц и роль каждого тома."
+        )
+        self.start_btn.setEnabled(True)
+
+    def get_ocr_server(self):
+        """(url, token); url == '' -> удалённый OCR не используется."""
+        return self.ocr_url_edit.text().strip(), self.ocr_token_edit.text().strip()
+
+    def _on_check_server(self):
+        url, token = self.get_ocr_server()
+        if not url:
+            self.ocr_server_label.setText("Адрес пуст — будет использован локальный tesseract.")
+            return
+        from scraping.remote_ocr import RemoteOcr, RemoteOcrError
+        self.ocr_server_label.setText("Проверяю…")
+        QApplication.processEvents()
+        try:
+            info = RemoteOcr(url, token).health(timeout=8)
+            self.ocr_server_label.setText(f"✓ Сервер доступен: {info.get('gpu', '')} {info.get('model', '')}")
+        except RemoteOcrError as e:
+            self.ocr_server_label.setText(f"✗ {e}")
+
+    def set_quality_warning(self, message: str):
+        """Вызывается из MainWindow если автопроверка качества обнаружила
+        высокую долю маркеров пропусков в уже собранном combined_source.txt."""
+        self.quality_label.setText(f"⚠ {message}")
+        self.quality_label.setStyleSheet("color: #856404; background: #fff3cd; padding: 4px;")
+
+    def _on_start_clicked(self):
+        if not self._rows:
+            return
+
+        # Строим page_ranges_per_pdf и narrative_role_per_pdf
+        from scraping.fbi_vault_scraper import _build_page_ranges
+        page_ranges_per_pdf = {}
+        narrative_role_per_pdf = {}
+
+        for row in self._rows:
+            ranges = _build_page_ranges(
+                total_pages=row.total_pages,
+                segment=row.get_segment(),
+                page_count=row.get_page_count(),
+            )
+            page_ranges_per_pdf[row.pdf_path] = ranges
+            role = row.get_narrative_role()
+            if role:
+                narrative_role_per_pdf[row.pdf_path] = role
+
+        url, token = self.get_ocr_server()
+        self._qs.setValue("ocr_server_url", url)
+        self._qs.setValue("ocr_server_token", token)
+
+        self.start_btn.setEnabled(False)
+        self.status_label.setText("Запускаю OCR...")
+        self.ocr_requested.emit(self._pdf_paths, page_ranges_per_pdf, narrative_role_per_pdf)
 
 
 # ---------- 2. Сценарий ----------
@@ -343,8 +629,8 @@ class ScriptScreen(QWidget):
 # ---------- 3. Озвучка ----------
 
 class NarrationScreen(QWidget):
-    audio_selected = pyqtSignal(str)  # audio_path (ручной режим — файл уже готов)
-    auto_narration_requested = pyqtSignal(str)  # voice_id (автоматический режим через API)
+    audio_selected = pyqtSignal(str)
+    auto_narration_requested = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -364,7 +650,6 @@ class NarrationScreen(QWidget):
         self.text_view.setReadOnly(True)
         layout.addWidget(self.text_view)
 
-        # --- ручной режим ---
         self.manual_widget = QWidget()
         manual_layout = QVBoxLayout(self.manual_widget)
         manual_layout.setContentsMargins(0, 0, 0, 0)
@@ -383,7 +668,6 @@ class NarrationScreen(QWidget):
         manual_layout.addLayout(row)
         layout.addWidget(self.manual_widget)
 
-        # --- автоматический режим ---
         self.auto_widget = QWidget()
         auto_layout = QVBoxLayout(self.auto_widget)
         auto_layout.setContentsMargins(0, 0, 0, 0)
@@ -412,212 +696,124 @@ class NarrationScreen(QWidget):
 
     def _copy(self):
         QApplication.clipboard().setText(self.text_view.toPlainText())
+        self.status_label.setText("Текст скопирован в буфер обмена.")
 
     def _browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Выберите файл озвучки", "", "Аудио (*.wav *.mp3)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выберите файл озвучки", "", "Аудио (*.wav *.mp3 *.m4a *.ogg)"
+        )
         if path:
             self.audio_path_edit.setText(path)
 
     def _on_continue(self):
-        if self.mode_switch.currentIndex() == 1:
+        if self.mode_switch.currentIndex() == 0:
+            path = self.audio_path_edit.text().strip()
+            if not path:
+                self.status_label.setText("Укажите путь к файлу озвучки.")
+                return
+            if not os.path.exists(path):
+                self.status_label.setText(f"Файл не найден: {path}")
+                return
+            self.audio_selected.emit(path)
+        else:
             voice_id = self.voice_id_edit.text().strip()
             if not voice_id:
-                QMessageBox.warning(self, "Укажите voice_id", "Без voice_id автоматическая озвучка невозможна.")
+                self.status_label.setText("Введите voice_id.")
                 return
-            self.status_label.setText("Запускаю озвучку через API...")
             self.auto_narration_requested.emit(voice_id)
-            return
-
-        path = self.audio_path_edit.text().strip()
-        if not path or not os.path.exists(path):
-            QMessageBox.warning(self, "Проверьте путь", "Файл озвучки не найден.")
-            return
-        self.audio_selected.emit(path)
 
 
-# ---------- 4. Субтитры ----------
+# ---------- 4. Прогресс (используется на нескольких этапах) ----------
 
-class SubtitlesScreen(QWidget):
-    start_requested = pyqtSignal()
-    continue_requested = pyqtSignal()
+class ProgressScreen(QWidget):
+    cancel_requested = pyqtSignal()
 
-    def __init__(self, parent=None):
+    def __init__(self, title: str = "Выполняется...", parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("<b>Субтитры</b> — распознавание речи + вычитка по эталонному тексту"))
-
-        self.status_label = QLabel("Не запущено")
-        self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
+        self.title_label = QLabel(f"<b>{title}</b>")
+        layout.addWidget(self.title_label)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(0)
-        self.progress_bar.setTextVisible(True)
         layout.addWidget(self.progress_bar)
+
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
 
         self.log_view = QTextEdit()
         self.log_view.setReadOnly(True)
         layout.addWidget(self.log_view)
 
-        start_btn = QPushButton("Распознать и вычитать")
-        start_btn.clicked.connect(self._on_start_clicked)
-        self._start_btn = start_btn
-        layout.addWidget(start_btn)
+        cancel_btn = QPushButton("Отмена")
+        cancel_btn.clicked.connect(self.cancel_requested.emit)
+        layout.addWidget(cancel_btn)
 
-        self.continue_btn = QPushButton("Дальше — подбор видео")
-        self.continue_btn.setEnabled(False)
-        self.continue_btn.clicked.connect(self.continue_requested.emit)
-        layout.addWidget(self.continue_btn)
+    def set_title(self, title: str):
+        self.title_label.setText(f"<b>{title}</b>")
 
-    def _on_start_clicked(self):
-        self.progress_bar.setValue(0)
-        self.start_requested.emit()
+    def update_progress(self, percent: int, message: str):
+        self.progress_bar.setValue(percent)
+        self.status_label.setText(message)
+        self.log_view.append(message)
 
     def append_log(self, line: str):
         self.log_view.append(line)
 
-    def set_progress(self, percent: int, message: str):
-        self.progress_bar.setValue(max(0, min(100, percent)))
-        if message:
-            self.status_label.setText(message)
-
-    def set_done(self, srt_path: str):
-        self.progress_bar.setValue(100)
-        self.status_label.setText(f"Готово: {srt_path}")
-        self.continue_btn.setEnabled(True)
-
-    def set_error(self, message: str):
-        self.log_view.append(message)
-        first_line = message.split("\n", 1)[0]
-        short = first_line if len(first_line) <= 120 else first_line[:120] + "…"
-        self.status_label.setText(f"Ошибка: {short} (полный текст — в логе выше)")
-
 
 # ---------- 5. Подбор видео ----------
 
-class MatchingScreen(QWidget):
-    start_requested = pyqtSignal()
+class VideoSearchScreen(QWidget):
     continue_requested = pyqtSignal()
-    regenerate_requested = pyqtSignal(str)  # shot_id выбранной строки
 
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("<b>Подбор видео</b> — Pexels/Pixabay + CLIP, самый долгий этап"))
+        layout.addWidget(QLabel("<b>Подбор видео</b>"))
 
-        self.stale_banner = QLabel("")
-        self.stale_banner.setWordWrap(True)
-        self.stale_banner.setStyleSheet(
-            "background-color: #fff3cd; color: #856404; padding: 8px; border-radius: 4px;"
-        )
-        self.stale_banner.hide()
-        layout.addWidget(self.stale_banner)
+        self.log_view = QTextEdit()
+        self.log_view.setReadOnly(True)
+        layout.addWidget(self.log_view)
 
-        self.progress_bar = QProgressBar()
-        layout.addWidget(self.progress_bar)
-
-        self.status_label = QLabel("Не запущено")
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
-        self.results_list = QListWidget()
-        self.results_list.setIconSize(QSize(96, 54))  # 16:9 миниатюра, читаемо, не раздувает список
-        layout.addWidget(self.results_list)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        layout.addWidget(self.progress_bar)
 
-        start_btn = QPushButton("Начать подбор")
-        start_btn.clicked.connect(self.start_requested.emit)
-        layout.addWidget(start_btn)
-
-        regen_btn = QPushButton("Перегенерировать выбранный шот")
-        regen_btn.clicked.connect(self._on_regenerate_clicked)
-        layout.addWidget(regen_btn)
-
-        self.continue_btn = QPushButton("Дальше — сборка")
+        self.continue_btn = QPushButton("Дальше — монтаж")
         self.continue_btn.setEnabled(False)
         self.continue_btn.clicked.connect(self.continue_requested.emit)
         layout.addWidget(self.continue_btn)
 
-        self._shot_ids = []  # индекс строки списка -> id шота, для точечной перегенерации
+    def append_log(self, line: str):
+        self.log_view.append(line)
 
-    def set_progress(self, current: int, total: int, shot_id: str):
-        self.progress_bar.setMaximum(total)
-        self.progress_bar.setValue(current)
-        self.status_label.setText(f"[{current}/{total}] {shot_id}")
+    def update_progress(self, percent: int, message: str):
+        self.progress_bar.setValue(percent)
+        self.status_label.setText(message)
 
-    def set_done(self, footage_path: str, stale: bool = False):
-        """stale=True — эти результаты НЕ из только что завершённого в этой
-        сессии подбора, а подхвачены с диска при открытии/резюмировании
-        проекта (могли быть посчитаны хоть месяц назад, другими промптами,
-        без превью-кадров и т.д.). Явно предупреждаем, а не молча
-        подсовываем как свежие — раньше это и увело в сборку по старому
-        видеоряду без единого сигнала, что данные не пересчитаны."""
-        self.status_label.setText(f"Готово: {footage_path}")
-        self._shot_ids = []
-
-        if stale:
-            mtime_str = ""
-            try:
-                mtime = os.path.getmtime(footage_path)
-                import datetime
-                mtime_str = f" (файл от {datetime.datetime.fromtimestamp(mtime).strftime('%Y-%m-%d %H:%M')})"
-            except OSError:
-                pass
-            self.stale_banner.setText(
-                f"⚠ Показаны результаты ПРЕДЫДУЩЕГО прогона{mtime_str} — не пересчитаны в этой сессии. "
-                f"Если менялись промпты/пороги/эпоха проекта — нажмите «Начать подбор» ниже, чтобы "
-                f"пересобрать заново. Если результат устраивает как есть — можно сразу «Дальше — сборка»."
-            )
-            self.stale_banner.show()
-        else:
-            self.stale_banner.hide()
-
-        try:
-            with open(footage_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            self.results_list.clear()
-            for scene in data["scenes"]:
-                footage = scene.get("footage")
-                score = footage["score"] if footage else "—"
-                item = QListWidgetItem(f"{scene['id']}  [{scene['status']}]  score={score}")
-                thumb_path = footage.get("thumbnail_path") if footage else None
-                if thumb_path and os.path.exists(thumb_path):
-                    pixmap = QPixmap(thumb_path)
-                    if not pixmap.isNull():
-                        item.setIcon(QIcon(pixmap))
-                self.results_list.addItem(item)
-                self._shot_ids.append(scene["id"])
-        except Exception:
-            pass
+    def set_done(self):
         self.continue_btn.setEnabled(True)
+        self.status_label.setText("Видеоматериалы подобраны.")
 
-    def _on_regenerate_clicked(self):
-        row = self.results_list.currentRow()
-        if row < 0 or row >= len(self._shot_ids):
-            QMessageBox.warning(self, "Выберите шот", "Сначала выберите строку из списка.")
-            return
-        self.regenerate_requested.emit(self._shot_ids[row])
+    def set_error(self, message: str):
+        self.status_label.setText(f"Ошибка: {message}")
+        self.log_view.append(f"ОШИБКА: {message}")
 
 
-# ---------- 6. Сборка ----------
+# ---------- 6. Монтаж ----------
 
 class AssemblyScreen(QWidget):
-    start_requested = pyqtSignal(str, bool, str, str)  # aspect_ratio, burn_subtitles, style_slug, subtitles_path
-    back_to_matching_requested = pyqtSignal()
+    start_requested = pyqtSignal(str, bool, str, str)  # aspect_ratio, burn_subs, style, subs_path
 
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        back_btn = QPushButton("← Назад к подбору видео (проверить/пересобрать видеоряд)")
-        back_btn.clicked.connect(self.back_to_matching_requested.emit)
-        layout.addWidget(back_btn)
-        layout.addWidget(QLabel("<b>Сборка</b> — скачивание клипов, кроссфейд, наложение озвучки"))
-
-        params_label = QLabel(
-            "<b>Фиксированные параметры монтажа</b><br>"
-            "FPS: 25 &nbsp;·&nbsp; Переход: fade 0.5с &nbsp;·&nbsp; Кодек: H.264 + AAC"
-        )
-        params_label.setStyleSheet("background-color: #f2f2f2; padding: 8px; border-radius: 4px;")
-        layout.addWidget(params_label)
+        layout.addWidget(QLabel("<b>Монтаж</b>"))
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Соотношение сторон:"))
@@ -689,18 +885,11 @@ class AssemblyScreen(QWidget):
         self._output_path = None
 
     def set_aspect_ratio(self, aspect_ratio: str):
-        """Подставляет соотношение сторон из manifest.json проекта (например
-        при резюмировании) — не заставляем выбирать заново то, что уже
-        выбрали при создании проекта."""
         idx = self.aspect_ratio.findText(aspect_ratio)
         if idx >= 0:
             self.aspect_ratio.setCurrentIndex(idx)
 
     def set_style_options(self, presets):
-        """presets — [(slug, display_name), ...] из
-        oasis_studio_bridge.list_style_presets(), вызывается снаружи
-        (main_window), сам экран в style_manager не лезет. Пустой список —
-        не ошибка, просто остаётся только пункт «Авто»."""
         self._presets = list(presets)
         current = self.style_combo.currentData()
         self.style_combo.clear()
@@ -715,12 +904,6 @@ class AssemblyScreen(QWidget):
             self._suggest_style_for_aspect_ratio(self.aspect_ratio.currentText())
 
     def _suggest_style_for_aspect_ratio(self, aspect_ratio: str):
-        """Пресеты называются по ориентации (default_horizontal/vertical/
-        square и их вариации) — при выборе 9:16 логично сразу подставить
-        default_vertical, а не молча оставить «Авто» и рисковать прожечь
-        вертикальное видео горизонтальной плашкой/отступами. Ищем ЛУЧШЕЕ
-        совпадение по подстроке в slug — не только "default_*", чтобы не
-        сломаться на пользовательских пресетах с похожим именем."""
         if not getattr(self, "_presets", None):
             return
         marker = {"16:9": "horizontal", "9:16": "vertical"}.get(aspect_ratio)
@@ -743,11 +926,6 @@ class AssemblyScreen(QWidget):
         self._suggest_style_for_aspect_ratio(aspect_ratio)
 
     def set_subtitles_path(self, path: str):
-        """Подставляет путь к .srt из manifest.json — но НЕ как непроверяемую
-        истину: путь остаётся видимым и редактируемым полем, потому что этот
-        путь в манифесте реально расходился с фактическим расположением файла
-        (файлы переносили вручную, манифест не обновлялся) — молчаливое
-        отключение чекбокса без объяснения увело в тупик."""
         self.subtitles_path_edit.blockSignals(True)
         self.subtitles_path_edit.setText(path or "")
         self.subtitles_path_edit.blockSignals(False)
@@ -760,7 +938,7 @@ class AssemblyScreen(QWidget):
         if not exists:
             self.burn_subtitles_checkbox.setChecked(False)
             if path:
-                self.subtitles_status_label.setText(f"⚠ Файл не найден по этому пути: {path}")
+                self.subtitles_status_label.setText(f"⚠ Файл не найден: {path}")
             else:
                 self.subtitles_status_label.setText("⚠ Путь к субтитрам не задан — прожиг недоступен")
         else:
@@ -773,7 +951,7 @@ class AssemblyScreen(QWidget):
     def _on_browse_subtitles(self):
         path, _ = QFileDialog.getOpenFileName(self, "Выберите файл субтитров", "", "Субтитры (*.srt)")
         if path:
-            self.subtitles_path_edit.setText(path)  # textChanged сам вызовет валидацию
+            self.subtitles_path_edit.setText(path)
 
     def append_log(self, line: str):
         self.log_view.append(line)
@@ -782,7 +960,6 @@ class AssemblyScreen(QWidget):
         self.status_label.setText(f"Готово: {output_path}")
         self._output_path = output_path
         self.open_btn.setEnabled(True)
-
         try:
             import subprocess
             result = subprocess.run(
@@ -806,10 +983,6 @@ class AssemblyScreen(QWidget):
             QMessageBox.warning(self, "Не удалось открыть", str(e))
 
     def set_error(self, message: str):
-        # Полная ошибка (может быть длинной ffmpeg-командой без пробельных
-        # точек разрыва — QLabel без переноса на такой строке растягивал
-        # окно на всю ширину нескольких мониторов) идёт в log_view, который
-        # переносит строки штатно. В status_label — только короткая сводка.
         self.log_view.append(message)
         first_line = message.split("\n", 1)[0]
         short = first_line if len(first_line) <= 120 else first_line[:120] + "…"

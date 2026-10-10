@@ -18,15 +18,18 @@ from asr import bridge as oasis_studio_bridge
 from desktop.video_pipeline_gui.status_bar import StatusBar
 from desktop.video_pipeline_gui.stage_tabs import StageTabBar
 from desktop.video_pipeline_gui.screens import (
-    NewProjectScreen, CaseBrowserScreen, VolumeSelectionScreen, ScriptScreen, NarrationScreen,
+    NewProjectScreen, CaseBrowserScreen, VolumeSelectionScreen, VolumeRangeScreen, ScriptScreen, NarrationScreen,
     SubtitlesScreen, MatchingScreen, AssemblyScreen,
 )
 from desktop.video_pipeline_gui.workers import (
-    IndexLoadWorker, VolumeListWorker, CaseScrapeWorker,
+    IndexLoadWorker, VolumeListWorker, CasePdfDownloadWorker, CaseOcrWorker,
+    assess_source_quality, requested_pages_by_title,
     ScriptWorker, SubtitlesWorker, ShotExpansionWorker, MatchWorker, AssembleWorker,
     RegenerateShotWorker, ElevenLabsWorker,
 )
+from desktop.video_pipeline_gui.tabs.flow_tab import FlowScreen
 
+from scraping.remote_ocr import RemoteOcr
 from config.paths import PROJECTS_ROOT  # см. config/paths.py — раньше был хардкод ~/projects/video-pipeline/gui_projects
 
 
@@ -65,15 +68,24 @@ class MainWindow(QMainWindow):
         self.screen_new_project = NewProjectScreen()
         self.screen_case_browser = CaseBrowserScreen()
         self.screen_volume_selection = VolumeSelectionScreen()
+        self.screen_volume_range = VolumeRangeScreen()
         self.screen_script = ScriptScreen()
         self.screen_narration = NarrationScreen()
         self.screen_subtitles = SubtitlesScreen()
         self.screen_matching = MatchingScreen()
         self.screen_assembly = AssemblyScreen()
 
+        # Flow-экран — отдельный инструмент, не часть линейного визарда
+        flow_output_dir = os.path.join(
+            os.environ.get("VIDEO_STUDIO_HOME", os.path.expanduser("~/video_studio_home")),
+            "storage", "flow_output",
+        )
+        self.screen_flow = FlowScreen(output_dir=flow_output_dir)
+
         for w in [self.screen_new_project, self.screen_case_browser, self.screen_volume_selection,
-                  self.screen_script, self.screen_narration, self.screen_subtitles,
-                  self.screen_matching, self.screen_assembly]:
+                  self.screen_volume_range, self.screen_script, self.screen_narration, self.screen_subtitles,
+                  self.screen_matching, self.screen_assembly,
+                  self.screen_flow]:
             self.stack.addWidget(w)
 
         # Экран -> ключ вкладки в StageTabBar. Экраны до появления
@@ -82,6 +94,8 @@ class MainWindow(QMainWindow):
         # screen_subtitles (вычитка/транскрипция) сознательно отображается
         # на ту же вкладку «Озвучка», что и screen_narration — отдельной
         # вкладки под неё нет по просьбе свести всё к 4 вкладкам.
+        # screen_flow намеренно не привязан к вкладкам — это отдельный
+        # инструмент вне линейного визарда проекта.
         self._screen_to_stage_tab = {
             self.screen_script: "script",
             self.screen_narration: "narration",
@@ -93,10 +107,13 @@ class MainWindow(QMainWindow):
         self.screen_new_project.create_requested.connect(self._on_create_project)
         self.screen_new_project.browse_archive_requested.connect(self._on_browse_archive)
         self.screen_new_project.resume_requested.connect(self._resume_project)
+        self.screen_new_project.flow_requested.connect(self._on_flow_requested)
         self.screen_case_browser.case_selected.connect(self._on_case_selected)
         self.screen_case_browser.back_requested.connect(lambda: self._goto(self.screen_new_project))
         self.screen_volume_selection.download_requested.connect(self._on_volumes_selected)
         self.screen_volume_selection.back_requested.connect(lambda: self._goto(self.screen_case_browser))
+        self.screen_volume_range.ocr_requested.connect(self._on_ranges_confirmed)
+        self.screen_volume_range.back_requested.connect(lambda: self._goto(self.screen_volume_selection))
         self.screen_script.continue_requested.connect(self._goto_narration)
         self.screen_narration.audio_selected.connect(self._on_audio_selected)
         self.screen_narration.auto_narration_requested.connect(self._on_auto_narration_requested)
@@ -110,6 +127,28 @@ class MainWindow(QMainWindow):
 
         self._refresh_recent_projects()
         self._goto(self.screen_new_project)
+
+    # ---------- Flow ----------
+
+    def _on_flow_requested(self):
+        """Переход на экран Flow — передаём AccountManager если уже создан."""
+        # AccountManager для Flow создаётся лениво при первом открытии экрана
+        if not hasattr(self, "_flow_account_manager"):
+            from core.accounts.account_manager import AccountManager
+            flow_config = os.path.join(
+                os.environ.get("VIDEO_STUDIO_HOME", os.path.expanduser("~/video_studio_home")),
+                "flow_accounts.json",
+            )
+            self._flow_account_manager = AccountManager(
+                config_path=flow_config if os.path.exists(flow_config) else None
+            )
+            # Сохраняем путь к конфигу чтобы новые аккаунты сохранялись туда же
+            if not os.path.exists(flow_config):
+                os.makedirs(os.path.dirname(flow_config), exist_ok=True)
+                self._flow_account_manager.config_path = flow_config
+
+        self.screen_flow.set_account_manager(self._flow_account_manager)
+        self._goto(self.screen_flow)
 
     def _refresh_recent_projects(self):
         """Сканирует PROJECTS_ROOT на manifest.json — без этого при любом
@@ -349,33 +388,100 @@ class MainWindow(QMainWindow):
             return
         self.screen_volume_selection.set_volumes(result)
 
-    def _on_volumes_selected(self, selected_indices, max_ocr_pages):
+    def _on_volumes_selected(self, selected_indices):
+        """Шаг 1: только скачиваем PDF выбранных томов и считаем страницы (OCR ещё НЕ запускаем)."""
         # Защита от повторного входа на уровне логики (не только UI) — если
-        # предыдущий CaseScrapeWorker ещё не завершился, новый не запускаем.
+        # предыдущий воркер ещё не завершился, новый не запускаем.
         # Именно рассинхрон "кнопка кликабельна, пока воркер уже работает"
         # приводил к нескольким параллельным скрейпам одного дела, писавшим
         # в один и тот же combined_source.txt (см. screens.py::_on_download_clicked).
         if getattr(self, "_worker", None) is not None and self._worker.isRunning():
             return
 
-        worker = CaseScrapeWorker(
+        worker = CasePdfDownloadWorker(
             self._pending_case_url, self._pending_project_dir,
-            selected_indices=selected_indices, max_ocr_pages=max_ocr_pages,
+            selected_indices=selected_indices,
+        )
+        worker.finished_ok.connect(self._on_pdfs_downloaded)
+        self._worker = worker
+        worker.start()
+
+    def _on_pdfs_downloaded(self, success, result):
+        # Кнопку выбора томов возвращаем в рабочее состояние в любом случае —
+        # иначе после "Назад" с экрана диапазонов она остаётся серой.
+        self.screen_volume_selection.download_btn.setEnabled(True)
+        if not success:
+            self.screen_volume_selection.status_label.setText("Ошибка скачивания — можно попробовать ещё раз.")
+            QMessageBox.critical(self, "Ошибка скачивания PDF", result)
+            return
+        if not result["pdf_paths"]:
+            self.screen_volume_selection.status_label.setText("Ни один PDF не скачался — можно попробовать ещё раз.")
+            QMessageBox.warning(self, "Нет PDF", "Не удалось скачать ни одного тома.")
+            return
+        self.screen_volume_selection.status_label.setText("PDF скачаны.")
+        self.screen_volume_range.set_volumes(result["pdf_paths"], result["page_counts"])
+        self._goto(self.screen_volume_range)
+
+    def _on_ranges_confirmed(self, pdf_paths, page_ranges_per_pdf, narrative_role_per_pdf):
+        """Шаг 2: диапазоны страниц и роли выбраны -> запускаем OCR."""
+        if getattr(self, "_worker", None) is not None and self._worker.isRunning():
+            return
+        self._pending_page_ranges = page_ranges_per_pdf
+        url, token = self.screen_volume_range.get_ocr_server()
+        remote = RemoteOcr(url, token) if url else None   # пусто -> локальный tesseract
+        worker = CaseOcrWorker(
+            pdf_paths, self._pending_project_dir,
+            page_ranges_per_pdf=page_ranges_per_pdf,
+            narrative_role_per_pdf=narrative_role_per_pdf,
+            remote_ocr=remote,
         )
         worker.finished_ok.connect(self._on_case_scraped)
         self._worker = worker
         worker.start()
 
+    def _return_to_range_screen(self, status_text):
+        self.screen_volume_range.start_btn.setEnabled(True)
+        self.screen_volume_range.status_label.setText(status_text)
+        self._goto(self.screen_volume_range)
+
     def _on_case_scraped(self, success, result):
         if not success:
-            self.screen_volume_selection.download_btn.setEnabled(True)
-            self.screen_volume_selection.status_label.setText("Ошибка скачивания — можно попробовать ещё раз.")
-            QMessageBox.critical(self, "Ошибка скачивания дела", result)
+            self._return_to_range_screen("Ошибка OCR — поправьте диапазоны и повторите.")
+            QMessageBox.critical(self, "Ошибка OCR / сборки дела", result)
             return
-        # result — combined_source.txt; дальше используем как обычный book_path
+
+        # Автопроверка качества ПЕРЕД отправкой в DeepSeek: много маркеров
+        # "[[пропуск: страница N нечитаема]]" = модель начнёт выдумывать связки
+        # между уцелевшими обрывками.
+        try:
+            q = assess_source_quality(result, requested_pages_by_title(getattr(self, "_pending_page_ranges", None)))
+        except Exception as e:
+            QMessageBox.warning(self, "Проверка источника", f"Не удалось проверить качество источника: {e}")
+            q = None
+
+        if q is not None and not q["ok"]:
+            self.screen_volume_range.set_quality_warning(q["reason"])
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("Низкое качество источника")
+            box.setText(f"combined_source.txt: {q['reason']}.")
+            box.setInformativeText(
+                "DeepSeek может выдумать недостающие связки между уцелевшими фрагментами.\n"
+                "Вернуться к выбору страниц или всё равно писать сценарий?")
+            back_btn = box.addButton("Вернуться к выбору страниц", QMessageBox.AcceptRole)
+            go_btn = box.addButton("Всё равно продолжить", QMessageBox.DestructiveRole)
+            box.setDefaultButton(back_btn)
+            box.exec_()
+            if box.clickedButton() is not go_btn:
+                self._return_to_range_screen("Источник низкого качества — выберите другие страницы.")
+                return
+
+        self._start_script(result)
+
+    def _start_script(self, source_path):
         self.manifest.set_stage("script", "running")
         worker = ScriptWorker(
-            result, self.manifest.data["config"]["duration_minutes"],
+            source_path, self.manifest.data["config"]["duration_minutes"],
             self.manifest.data["config"]["language"], self.manifest.project_dir,
             content_mode=self.manifest.data["config"].get("content_mode", "documentary"),
         )
@@ -552,9 +658,10 @@ class MainWindow(QMainWindow):
         # не из manifest.json заново. Раньше здесь повторно читался путь из
         # manifest.get_stage("transcription")["output"], который на практике
         # успел разойтись с реальным расположением файла (файлы переносили
-        # вручную) — это и привело к молчаливой сборке без прожига без
-        # единого объяснения почему. Экран уже провалидировал путь перед
-        # тем как включить чекбокс, здесь просто доверяем этому выбору.
+        # вручную, манифест не обновлялся) — это и привело к молчаливой
+        # сборке без прожига без единого объяснения почему. Экран уже
+        # провалидировал путь перед тем как включить чекбокс, здесь просто
+        # доверяем этому выбору.
         if burn_subtitles and (not subtitles_path or not os.path.exists(subtitles_path)):
             QMessageBox.warning(self, "Субтитры не найдены",
                                  f"Путь не существует: {subtitles_path!r} — "

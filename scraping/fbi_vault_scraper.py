@@ -33,7 +33,7 @@ import argparse
 import os
 import re
 import time
-from typing import List, Dict, Optional, Callable
+from typing import List, Dict, Optional, Callable, Tuple
 
 from bs4 import BeautifulSoup
 from scraping.cloudflare_session import CamoufoxSession
@@ -105,7 +105,72 @@ def fetch_part_pdf(part_view_url: str, dest_path: str, cf: CamoufoxSession,
     return False
 
 
-# ---------- 3. Извлечение текста: сначала текстовый слой, иначе OCR ----------
+# ---------- 3. Подсчёт страниц PDF (быстро, без рендеринга) ----------
+
+def count_pdf_pages(pdf_path: str) -> int:
+    """Дёшево узнаёт число страниц PDF — pdfplumber читает только структуру
+    файла, ни одной страницы не растеризует. Используется GUI после скачивания
+    PDF чтобы показать 'Всего страниц: N' перед выбором диапазона OCR."""
+    import pdfplumber
+    with pdfplumber.open(pdf_path) as pdf:
+        return len(pdf.pages)
+
+
+def _build_page_ranges(total_pages: int,
+                        segment: str,
+                        page_count: int) -> List[Tuple[int, int]]:
+    """Преобразует выбор пользователя (сегмент + количество страниц) в список
+    блоков (start, end) 1-based включительно.
+
+    segment — одно из: 'start' | 'middle' | 'end' | 'mixed'
+    page_count — сколько страниц всего взять
+
+    'mixed' делит page_count на три равные части и берёт блоки с начала,
+    из середины и с конца — подряд внутри каждого блока, не вразнобой.
+    Так DeepSeek получает три связных куска с явными маркерами разрывов
+    между ними, а не россыпь одиночных страниц."""
+    n = min(page_count, total_pages)
+
+    if segment == "start":
+        return [(1, min(n, total_pages))]
+
+    if segment == "end":
+        start = max(1, total_pages - n + 1)
+        return [(start, total_pages)]
+
+    if segment == "middle":
+        mid = total_pages // 2
+        half = n // 2
+        start = max(1, mid - half)
+        end = min(total_pages, start + n - 1)
+        return [(start, end)]
+
+    # mixed: по трети page_count с начала, середины и конца
+    chunk = max(1, n // 3)
+    remainder = n - chunk * 2  # остаток отдаём середине
+
+    start_block = (1, min(chunk, total_pages))
+
+    mid = total_pages // 2
+    mid_start = max(chunk + 1, mid - remainder // 2)
+    mid_end = min(total_pages - chunk, mid_start + remainder - 1)
+    mid_block = (mid_start, mid_end)
+
+    end_start = max(mid_end + 1, total_pages - chunk + 1)
+    end_block = (end_start, total_pages)
+
+    # убираем пересечения если том слишком маленький
+    blocks = []
+    prev_end = 0
+    for s, e in [start_block, mid_block, end_block]:
+        s = max(s, prev_end + 1)
+        if s <= e and s <= total_pages:
+            blocks.append((s, min(e, total_pages)))
+            prev_end = e
+    return blocks if blocks else [(1, min(n, total_pages))]
+
+
+# ---------- 4. Извлечение текста: сначала текстовый слой, иначе OCR ----------
 
 def extract_text_pdfplumber(pdf_path: str) -> str:
     import pdfplumber
@@ -177,93 +242,209 @@ def _page_is_mostly_blank(img, blank_ratio: float = 0.995) -> bool:
     return (white / total) >= blank_ratio or (black / total) >= blank_ratio
 
 
-def extract_text_ocr(pdf_path: str, dpi: int = 150, lang: str = "eng",
-                      skip_blank_pages: bool = True,
-                      min_quality: float = MIN_TEXT_QUALITY,
-                      max_pages: Optional[int] = None) -> str:
-    """Оцифровывает по одной странице за раз, рендеря их на диск (а не держа
-    весь документ в памяти сразу через convert_from_path без ограничений) —
-    при нехватке RAM на сервере это убирает своп и заметно ускоряет процесс.
-    dpi=150 (раньше был 200) — для машинописных документов этого достаточно.
-    max_pages ограничивает число СТРАНИЦ, КОТОРЫЕ ВООБЩЕ РЕНДЕРЯТСЯ (не
-    только распознаются) — критично для дел с частями в сотни страниц:
-    без этого convert_from_path растеризует весь документ, даже если
-    распознать реально нужно только первые N.
-    min_quality — страницы, чей _text_quality_score ниже порога (убитые
-    газетные вырезки и т.п.), в итоговый текст НЕ попадают: лучше меньше
-    материала, но чистого, чем много шума, который потом читает ДипСик
-    наравне с настоящими документами дела. min_quality=0 отключает фильтр."""
+def extract_text_ocr(
+    pdf_path: str,
+    dpi: int = 150,
+    lang: str = "eng",
+    skip_blank_pages: bool = True,
+    min_quality: float = MIN_TEXT_QUALITY,
+    # Старый параметр — оставлен для совместимости с CLI и Colab-кодом.
+    # Если задан без page_ranges — превращается в [(1, max_pages)].
+    max_pages: Optional[int] = None,
+    # Новый параметр: явные блоки страниц (start, end) 1-based включительно.
+    # Пример: [(1, 10), (95, 105), (190, 200)] — три блока подряд.
+    # Между несмежными блоками вставляется маркер разрыва, чтобы DeepSeek
+    # не домысливал связь между кусками. None = весь документ.
+    page_ranges: Optional[List[Tuple[int, int]]] = None,
+    # Опциональный fallback: функция (PIL.Image) -> str вызывается вторым
+    # проходом для страниц, не прошедших min_quality после tesseract.
+    # Заглушка для HunyuanOCR — подключается снаружи когда будет готов
+    # клиент. Если None — плохие страницы помечаются маркером и пропускаются.
+    hunyuan_fallback: Optional[Callable] = None,
+    # Удалённый OCR как ОСНОВНОЙ проход (remote_ocr.RemoteOcr или любая функция
+    # PIL.Image -> str). tesseract тогда только запасной: при сбое сервера или
+    # если удалённый текст нечитаем. Результаты кэшируются постранично в
+    # <папка PDF>/.ocr_cache — повторный запуск после обрыва сессии продолжает
+    # с того места, где остановился, а не начинает том заново.
+    remote_ocr: Optional[Callable] = None,
+    cache_dir: Optional[str] = None,
+    # True: после 3 сбоев подряд остановиться с ошибкой (распознанное уже в кэше,
+    # после перезапуска сервера прогон продолжится). False: молча дойти до конца
+    # на tesseract — но тогда в тексте смешаются два OCR разного качества.
+    remote_strict: bool = True,
+) -> str:
     from pdf2image import convert_from_path
     import pytesseract
     import tempfile
     from PIL import Image
 
+    # Определяем итоговые диапазоны страниц
+    if page_ranges is None:
+        if max_pages is not None:
+            page_ranges = [(1, max_pages)]
+        else:
+            total = count_pdf_pages(pdf_path)
+            page_ranges = [(1, total)]
+
+    text_parts = []
+    skipped_blank = 0
+    skipped_low_quality = 0
+    rendered_total = 0
+
+    remote = remote_ocr
+    remote_fail_streak = 0
+    from_cache = from_remote = 0
+    if remote is not None:
+        # Размер страницы для удалённой модели ~2000x2600: при 150 dpi (1275x1650)
+        # мелкий газетный шрифт читается хуже (были ошибки в именах), поэтому 300.
+        dpi = max(dpi, 300)
+        cache_dir = cache_dir or os.path.join(os.path.dirname(os.path.abspath(pdf_path)), ".ocr_cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        size_tag = "x".join(map(str, getattr(remote, "max_side", ()))) or "na"
+        pdf_stem = os.path.splitext(os.path.basename(pdf_path))[0]
+
     with tempfile.TemporaryDirectory() as tmp_dir:
-        paths = convert_from_path(pdf_path, dpi=dpi, output_folder=tmp_dir,
-                                   paths_only=True, thread_count=2, fmt="png",
-                                   last_page=max_pages)
-        total = len(paths)
-        text_parts = []
-        skipped_blank = 0
-        skipped_low_quality = 0
-        for i, img_path in enumerate(paths, 1):
-            img = Image.open(img_path)
-            if skip_blank_pages and _page_is_mostly_blank(img):
-                print(f"        страница {i}/{total}: почти пустая, OCR пропущен", flush=True)
-                skipped_blank += 1
+        prev_end = None
+
+        for block_start, block_end in page_ranges:
+            # Маркер разрыва между несмежными блоками
+            if prev_end is not None and block_start > prev_end + 1:
+                text_parts.append(
+                    f"\n[[--- пропуск: страницы {prev_end + 1}–{block_start - 1} "
+                    f"не входили в выбранный диапазон ---]]\n"
+                )
+
+            paths = convert_from_path(
+                pdf_path, dpi=dpi, output_folder=tmp_dir,
+                paths_only=True, thread_count=2, fmt="png",
+                first_page=block_start, last_page=block_end,
+            )
+            rendered_total += len(paths)
+
+            for local_i, img_path in enumerate(paths):
+                abs_page = block_start + local_i
+                img = Image.open(img_path)
+
+                if skip_blank_pages and _page_is_mostly_blank(img):
+                    print(f"        стр.{abs_page}: почти пустая, пропускаю", flush=True)
+                    skipped_blank += 1
+                    img.close()
+                    os.remove(img_path)
+                    continue
+
+                remote_text, remote_score = None, 0.0
+                if remote is not None:
+                    cpath = os.path.join(cache_dir, f"{pdf_stem}_p{abs_page:04d}_hy{size_tag}.txt")
+                    if os.path.exists(cpath):
+                        with open(cpath, encoding="utf-8") as cf:
+                            remote_text = cf.read()
+                        from_cache += 1
+                    else:
+                        try:
+                            remote_text = remote(img)
+                            with open(cpath, "w", encoding="utf-8") as cf:
+                                cf.write(remote_text)
+                            remote_fail_streak = 0
+                            from_remote += 1
+                        except Exception as e:
+                            remote_fail_streak += 1
+                            print(f"        стр.{abs_page}: удалённый OCR недоступен ({e}) — tesseract", flush=True)
+                            if remote_fail_streak >= 3:
+                                if remote_strict:
+                                    raise RuntimeError(
+                                        f"Удалённый OCR недоступен (3 сбоя подряд, последняя ошибка: {e}). "
+                                        f"Распознанные страницы сохранены в {cache_dir} — запустите сервер "
+                                        f"заново, вставьте новый адрес и повторите: прогон продолжится.")
+                                print("        удалённый OCR отключён до конца запуска (3 сбоя подряд)", flush=True)
+                                remote = None
+                    if remote_text is not None:
+                        remote_score = _text_quality_score(remote_text)
+                        if not min_quality or remote_score >= min_quality:
+                            print(f"        стр.{abs_page}: удалённый OCR score={remote_score:.2f} ✓", flush=True)
+                            text_parts.append(remote_text)
+                            img.close()
+                            os.remove(img_path)
+                            continue
+
+                # Первый проход — tesseract (быстрый и бесплатный); если удалённый
+                # текст был, но нечитаем — берём лучший из двух
+                page_text = pytesseract.image_to_string(img, lang=lang)
+                score = _text_quality_score(page_text)
+                if remote_text is not None and remote_score >= score:
+                    page_text, score = remote_text, remote_score
+
+                if min_quality and score < min_quality:
+                    # Второй проход — HunyuanOCR (если подключён)
+                    recovered = False
+                    if hunyuan_fallback is not None:
+                        try:
+                            hq_text = hunyuan_fallback(img)
+                            hq_score = _text_quality_score(hq_text)
+                            if hq_score >= min_quality:
+                                print(
+                                    f"        стр.{abs_page}: tesseract={score:.2f} → "
+                                    f"HunyuanOCR={hq_score:.2f} ✓",
+                                    flush=True,
+                                )
+                                text_parts.append(hq_text)
+                                recovered = True
+                            else:
+                                print(
+                                    f"        стр.{abs_page}: оба OCR не справились "
+                                    f"(tesseract={score:.2f}, hunyuan={hq_score:.2f})",
+                                    flush=True,
+                                )
+                        except Exception as e:
+                            print(f"        стр.{abs_page}: HunyuanOCR упал: {e}", flush=True)
+
+                    if not recovered:
+                        # Явный маркер вместо тихого удаления страницы —
+                        # DeepSeek видит разрыв и не домысливает переход
+                        text_parts.append(f"[[пропуск: страница {abs_page} нечитаема]]")
+                        skipped_low_quality += 1
+                else:
+                    print(f"        стр.{abs_page}: score={score:.2f} ✓", flush=True)
+                    text_parts.append(page_text)
+
                 img.close()
                 os.remove(img_path)
-                continue
-            page_text = pytesseract.image_to_string(img, lang=lang)
-            score = _text_quality_score(page_text)
-            if min_quality and score < min_quality:
-                print(f"        страница {i}/{total}: OCR дал score={score} "
-                      f"(< {min_quality}) — похоже на нечитаемый скан, в текст не идёт", flush=True)
-                skipped_low_quality += 1
-            else:
-                print(f"        OCR страница {i}/{total}... score={score}", flush=True)
-                text_parts.append(page_text)
-            img.close()
-            os.remove(img_path)
 
-        if skipped_low_quality:
-            print(f"        итого пропущено по качеству: {skipped_low_quality}/{total} страниц", flush=True)
+            prev_end = block_end
 
-        # Реальный случай: в Colab процесс "отрапортовал успех" (все страницы
-        # прошли цикл без единого исключения), но итоговый текст оказался
-        # пустым — потому что эвристика _page_is_mostly_blank сработала на
-        # ВСЕХ страницах подряд (например, из-за другой версии poppler на
-        # Colab, дающей более светлый рендер при том же dpi, чем локально,
-        # где эвристика калибровалась). Раньше это тихо возвращало "" —
-        # выглядело как "всё ок, но ничего не нашли", хотя проблема была в
-        # самой эвристике, а не в PDF. Явно различаем "документ реально
-        # пустой" (0 страниц) от "эвристика решила, что пустые ВСЕ страницы"
-        # (total > 0, но skipped_blank == total) — второе почти наверняка баг
-        # эвристики/окружения, а не свойство документа.
-        if total > 0 and skipped_blank == total:
-            raise RuntimeError(
-                f"OCR: все {total} страниц {pdf_path} распознаны эвристикой "
-                f"_page_is_mostly_blank как 'почти пустые' и пропущены — итоговый "
-                f"текст был бы пустым молча. Скорее всего расхождение рендеринга "
-                f"PDF->изображение между окружениями (другая версия poppler/dpi), "
-                f"а не то, что документ реально пустой. Проверьте вручную "
-                f"одну из страниц (сохранить с skip_blank_pages=False) или "
-                f"понизьте blank_ratio в _page_is_mostly_blank."
-            )
-        return "\n".join(text_parts).strip()
+    if remote_ocr is not None:
+        print(f"        удалённый OCR: новых {from_remote}, из кэша {from_cache}", flush=True)
+    if skipped_low_quality:
+        print(
+            f"        итого нечитаемых: {skipped_low_quality}/{rendered_total} стр.",
+            flush=True,
+        )
+
+    # Защита от ситуации когда blank-эвристика срабатывает на всех страницах
+    # сразу (расхождение рендеринга PDF между окружениями — не пустой документ)
+    if rendered_total > 0 and skipped_blank == rendered_total:
+        raise RuntimeError(
+            f"OCR: все {rendered_total} страниц {pdf_path} распознаны эвристикой "
+            f"_page_is_mostly_blank как 'почти пустые' — итоговый текст был бы "
+            f"пустым молча. Скорее всего расхождение рендеринга PDF→изображение "
+            f"между окружениями (другая версия poppler/dpi), а не пустой документ. "
+            f"Проверьте вручную или понизьте blank_ratio в _page_is_mostly_blank."
+        )
+
+    return "\n".join(text_parts).strip()
 
 
 def extract_text(pdf_path: str, min_chars_for_text_layer: int = 200,
-                  max_ocr_pages: Optional[int] = None) -> (str, str):
-    """Возвращает (текст, метод) — метод 'text_layer' или 'ocr', чтобы видеть в логах,
-    насколько можно доверять качеству извлечения на конкретной части.
-    Проверка текстового слоя (pdfplumber) идёт по всему документу — она
-    дешёвая и не требует рендеринга изображений; max_ocr_pages ограничивает
-    только реальный OCR-путь, когда текстового слоя нет (скан)."""
+                  max_ocr_pages: Optional[int] = None,
+                  page_ranges: Optional[List[Tuple[int, int]]] = None,
+                  remote_ocr: Optional[Callable] = None) -> tuple:
+    """Возвращает (текст, метод) — метод 'text_layer' или 'ocr'.
+    page_ranges передаётся только в OCR-путь (текстовый слой всегда читается
+    целиком — это дёшево, без рендеринга)."""
     text = extract_text_pdfplumber(pdf_path)
     if len(text) >= min_chars_for_text_layer:
         return text, "text_layer"
-    ocr_text = extract_text_ocr(pdf_path, max_pages=max_ocr_pages)
+    ocr_text = extract_text_ocr(pdf_path, max_pages=max_ocr_pages, page_ranges=page_ranges,
+                                remote_ocr=remote_ocr)
     return ocr_text, "ocr"
 
 
@@ -275,7 +456,7 @@ def list_case_parts_only(case_url: str) -> List[Dict]:
         return list_case_parts(case_url, cf)
 
 
-# ---------- 4. Оркестрация: дело -> единый текстовый файл ----------
+# ---------- 5. Оркестрация: дело -> единый текстовый файл ----------
 
 def download_case_pdfs(case_url: str, out_dir: str, max_parts: Optional[int] = None,
                         selected_indices: Optional[List[int]] = None,
@@ -317,20 +498,32 @@ def download_case_pdfs(case_url: str, out_dir: str, max_parts: Optional[int] = N
                 pdf_paths.append(pdf_path)
             else:
                 _report(percent, "    Не удалось скачать валидный PDF после нескольких попыток, пропускаю")
-            time.sleep(delay)  # вежливость к серверу, не обход защиты — её тут нет
+            time.sleep(delay)
 
     _report(100, f"Готово: скачано {len(pdf_paths)}/{len(parts)} PDF в {out_dir}")
     return pdf_paths
 
 
-def extract_corpus_from_pdfs(pdf_paths: List[str], out_txt: str,
-                              max_ocr_pages: Optional[int] = None,
-                              on_progress: Optional[Callable[[int, str], None]] = None) -> str:
+def extract_corpus_from_pdfs(
+    pdf_paths: List[str],
+    out_txt: str,
+    # Старый параметр — если page_ranges_per_pdf не задан, используется как
+    # [(1, max_ocr_pages)] для каждого PDF. Оставлен для совместимости с CLI.
+    max_ocr_pages: Optional[int] = None,
+    # Новый параметр: словарь pdf_path -> page_ranges для каждого тома отдельно.
+    # Если для тома нет записи — используется max_ocr_pages (старое поведение).
+    # Формируется GUI на экране выбора диапазона после подсчёта страниц.
+    page_ranges_per_pdf: Optional[Dict[str, List[Tuple[int, int]]]] = None,
+    # Роль каждого тома в нарративе: pdf_path -> текст роли для DeepSeek.
+    # Сохраняется как метаданные в combined_source.txt чтобы book_to_script.py
+    # мог передать их в промпт генерации сценария.
+    narrative_role_per_pdf: Optional[Dict[str, str]] = None,
+    on_progress: Optional[Callable[[int, str], None]] = None,
+    # Удалённый OCR (remote_ocr.RemoteOcr) — основной проход для сканов; None = как раньше.
+    remote_ocr: Optional[Callable] = None,
+) -> str:
     """Извлечение текста из УЖЕ СКАЧАННЫХ PDF (pdfplumber/OCR) — обычный
-    Python, никакого браузера. Работает где угодно, включая Colab: если
-    материалы уже скачаны локальной сессией download_case_pdfs() (или
-    вручную), достаточно перенести сами .pdf (например через Google Drive)
-    и прогнать эту функцию отдельно от скачивания."""
+    Python, никакого браузера. Работает где угодно, включая Colab."""
     def _report(percent, message):
         print(message)
         if on_progress:
@@ -344,15 +537,36 @@ def extract_corpus_from_pdfs(pdf_paths: List[str], out_txt: str,
         percent = int(100 * n / max(len(pdf_paths), 1))
         title = os.path.splitext(os.path.basename(pdf_path))[0]
         _report(percent, f"[{n}/{len(pdf_paths)}] {title}")
+
+        # Роль тома в нарративе (если задана GUI)
+        role = (narrative_role_per_pdf or {}).get(pdf_path)
+        if role:
+            # Маркер [NARRATIVE_ROLE: ...] однострочный: перенос внутри роли
+            # ломает его разбор (extract_narrative_roles читает по строкам)
+            role = " ".join(role.split())
+
+        # Диапазон страниц для этого тома (если задан GUI)
+        ranges = (page_ranges_per_pdf or {}).get(pdf_path)
+
         try:
-            text, method = extract_text(pdf_path, max_ocr_pages=max_ocr_pages)
+            text, method = extract_text(
+                pdf_path,
+                max_ocr_pages=max_ocr_pages if ranges is None else None,
+                page_ranges=ranges,
+                remote_ocr=remote_ocr,
+            )
         except Exception as e:
             _report(percent, f"    Ошибка извлечения текста: {e}")
             continue
 
         _report(percent, f"    извлечено {len(text)} символов ({method})")
         with open(out_txt, "a", encoding="utf-8") as f:
-            f.write(f"--- {title} ---\n{text}\n\n")
+            f.write(f"--- {title} ---\n")
+            # Роль тома пишем как метаданные — book_to_script.py читает их
+            # и передаёт в промпт DeepSeek как инструкцию по тону/интриге
+            if role:
+                f.write(f"[NARRATIVE_ROLE: {role}]\n")
+            f.write(f"{text}\n\n")
         done += 1
 
     _report(100, f"Готово: {out_txt} ({done}/{len(pdf_paths)} PDF обработано)")
@@ -365,10 +579,9 @@ def build_case_corpus(case_url: str, out_dir: str, max_parts: Optional[int] = No
                        delay: float = 1.0,
                        on_progress: Optional[Callable[[int, str], None]] = None) -> str:
     """Удобная обёртка «скачать и сразу извлечь текст» одним вызовом —
-    для локального использования (CLI, десктопный GUI). Внутри — просто
-    download_case_pdfs() + extract_corpus_from_pdfs() подряд; если нужно
-    скачать локально, а извлечь текст отдельно (например, на Colab из
-    уже перенесённых PDF), используйте эти две функции по отдельности."""
+    для CLI и Colab без GUI. Диапазоны страниц и роли томов здесь не задаются
+    (используется старое поведение max_ocr_pages). Для полного контроля
+    используйте download_case_pdfs() + extract_corpus_from_pdfs() по отдельности."""
     pdf_paths = download_case_pdfs(case_url, out_dir, max_parts=max_parts,
                                     selected_indices=selected_indices, delay=delay,
                                     on_progress=on_progress)
@@ -377,7 +590,7 @@ def build_case_corpus(case_url: str, out_dir: str, max_parts: Optional[int] = No
                                      on_progress=on_progress)
 
 
-# ---------- 5. CLI ----------
+# ---------- 6. CLI ----------
 
 def main():
     parser = argparse.ArgumentParser(description="Скачать дело из FBI Vault и собрать единый текстовый источник")
@@ -389,7 +602,7 @@ def main():
                          help="Конкретные номера томов через запятую, напр. '1,3,5' (перекрывает --max-parts)")
     parser.add_argument("--max-parts", type=int, default=None, help="Ограничить число частей (полезно для теста)")
     parser.add_argument("--max-ocr-pages", type=int, default=None,
-                         help="Ограничить число страниц, отдаваемых на OCR, на один том (для больших сканов)")
+                         help="Ограничить число страниц OCR на том (старый параметр, для совместимости)")
     parser.add_argument("--delay", type=float, default=1.0)
     args = parser.parse_args()
 
