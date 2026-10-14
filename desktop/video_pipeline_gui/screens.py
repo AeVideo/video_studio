@@ -1,9 +1,10 @@
 """
 gui/screens.py
 
-Шесть экранов линейного wizard'а + новый экран выбора диапазона OCR/роли тома.
-Каждый экран не запускает воркеров сам — только эмитит сигналы наверх, в
-MainWindow, который владеет ProjectManifest и всеми QThread-воркерами.
+Экраны линейного wizard'а. Каждый экран не запускает воркеров сам —
+только эмитит сигналы наверх, в MainWindow, который владеет ProjectManifest
+и всеми QThread-воркерами. Так экраны остаются простыми и без побочных
+эффектов, вся оркестрация — в одном месте.
 """
 
 import json
@@ -629,8 +630,8 @@ class ScriptScreen(QWidget):
 # ---------- 3. Озвучка ----------
 
 class NarrationScreen(QWidget):
-    audio_selected = pyqtSignal(str)
-    auto_narration_requested = pyqtSignal(str)
+    audio_selected = pyqtSignal(str)  # audio_path (ручной режим — файл уже готов)
+    auto_narration_requested = pyqtSignal(str)  # voice_id (автоматический режим через API)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -650,6 +651,7 @@ class NarrationScreen(QWidget):
         self.text_view.setReadOnly(True)
         layout.addWidget(self.text_view)
 
+        # --- ручной режим ---
         self.manual_widget = QWidget()
         manual_layout = QVBoxLayout(self.manual_widget)
         manual_layout.setContentsMargins(0, 0, 0, 0)
@@ -668,6 +670,7 @@ class NarrationScreen(QWidget):
         manual_layout.addLayout(row)
         layout.addWidget(self.manual_widget)
 
+        # --- автоматический режим ---
         self.auto_widget = QWidget()
         auto_layout = QVBoxLayout(self.auto_widget)
         auto_layout.setContentsMargins(0, 0, 0, 0)
@@ -696,124 +699,212 @@ class NarrationScreen(QWidget):
 
     def _copy(self):
         QApplication.clipboard().setText(self.text_view.toPlainText())
-        self.status_label.setText("Текст скопирован в буфер обмена.")
 
     def _browse(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Выберите файл озвучки", "", "Аудио (*.wav *.mp3 *.m4a *.ogg)"
-        )
+        path, _ = QFileDialog.getOpenFileName(self, "Выберите файл озвучки", "", "Аудио (*.wav *.mp3)")
         if path:
             self.audio_path_edit.setText(path)
 
     def _on_continue(self):
-        if self.mode_switch.currentIndex() == 0:
-            path = self.audio_path_edit.text().strip()
-            if not path:
-                self.status_label.setText("Укажите путь к файлу озвучки.")
-                return
-            if not os.path.exists(path):
-                self.status_label.setText(f"Файл не найден: {path}")
-                return
-            self.audio_selected.emit(path)
-        else:
+        if self.mode_switch.currentIndex() == 1:
             voice_id = self.voice_id_edit.text().strip()
             if not voice_id:
-                self.status_label.setText("Введите voice_id.")
+                QMessageBox.warning(self, "Укажите voice_id", "Без voice_id автоматическая озвучка невозможна.")
                 return
+            self.status_label.setText("Запускаю озвучку через API...")
             self.auto_narration_requested.emit(voice_id)
+            return
+
+        path = self.audio_path_edit.text().strip()
+        if not path or not os.path.exists(path):
+            QMessageBox.warning(self, "Проверьте путь", "Файл озвучки не найден.")
+            return
+        self.audio_selected.emit(path)
 
 
-# ---------- 4. Прогресс (используется на нескольких этапах) ----------
+# ---------- 4. Субтитры ----------
 
-class ProgressScreen(QWidget):
-    cancel_requested = pyqtSignal()
-
-    def __init__(self, title: str = "Выполняется...", parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        self.title_label = QLabel(f"<b>{title}</b>")
-        layout.addWidget(self.title_label)
-
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        layout.addWidget(self.progress_bar)
-
-        self.status_label = QLabel("")
-        self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
-
-        self.log_view = QTextEdit()
-        self.log_view.setReadOnly(True)
-        layout.addWidget(self.log_view)
-
-        cancel_btn = QPushButton("Отмена")
-        cancel_btn.clicked.connect(self.cancel_requested.emit)
-        layout.addWidget(cancel_btn)
-
-    def set_title(self, title: str):
-        self.title_label.setText(f"<b>{title}</b>")
-
-    def update_progress(self, percent: int, message: str):
-        self.progress_bar.setValue(percent)
-        self.status_label.setText(message)
-        self.log_view.append(message)
-
-    def append_log(self, line: str):
-        self.log_view.append(line)
-
-
-# ---------- 5. Подбор видео ----------
-
-class VideoSearchScreen(QWidget):
+class SubtitlesScreen(QWidget):
+    start_requested = pyqtSignal()
     continue_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("<b>Подбор видео</b>"))
+        layout.addWidget(QLabel("<b>Субтитры</b> — распознавание речи + вычитка по эталонному тексту"))
 
-        self.log_view = QTextEdit()
-        self.log_view.setReadOnly(True)
-        layout.addWidget(self.log_view)
-
-        self.status_label = QLabel("")
+        self.status_label = QLabel("Не запущено")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
         layout.addWidget(self.progress_bar)
 
-        self.continue_btn = QPushButton("Дальше — монтаж")
+        self.log_view = QTextEdit()
+        self.log_view.setReadOnly(True)
+        layout.addWidget(self.log_view)
+
+        start_btn = QPushButton("Распознать и вычитать")
+        start_btn.clicked.connect(self._on_start_clicked)
+        self._start_btn = start_btn
+        layout.addWidget(start_btn)
+
+        self.continue_btn = QPushButton("Дальше — подбор видео")
         self.continue_btn.setEnabled(False)
         self.continue_btn.clicked.connect(self.continue_requested.emit)
         layout.addWidget(self.continue_btn)
 
+    def _on_start_clicked(self):
+        self.progress_bar.setValue(0)
+        self.start_requested.emit()
+
     def append_log(self, line: str):
         self.log_view.append(line)
 
-    def update_progress(self, percent: int, message: str):
-        self.progress_bar.setValue(percent)
-        self.status_label.setText(message)
+    def set_progress(self, percent: int, message: str):
+        self.progress_bar.setValue(max(0, min(100, percent)))
+        if message:
+            self.status_label.setText(message)
 
-    def set_done(self):
+    def set_done(self, srt_path: str):
+        self.progress_bar.setValue(100)
+        self.status_label.setText(f"Готово: {srt_path}")
         self.continue_btn.setEnabled(True)
-        self.status_label.setText("Видеоматериалы подобраны.")
 
     def set_error(self, message: str):
-        self.status_label.setText(f"Ошибка: {message}")
-        self.log_view.append(f"ОШИБКА: {message}")
+        self.log_view.append(message)
+        first_line = message.split("\n", 1)[0]
+        short = first_line if len(first_line) <= 120 else first_line[:120] + "…"
+        self.status_label.setText(f"Ошибка: {short} (полный текст — в логе выше)")
 
 
-# ---------- 6. Монтаж ----------
+# ---------- 5. Подбор видео ----------
 
-class AssemblyScreen(QWidget):
-    start_requested = pyqtSignal(str, bool, str, str)  # aspect_ratio, burn_subs, style, subs_path
+class MatchingScreen(QWidget):
+    start_requested = pyqtSignal()
+    continue_requested = pyqtSignal()
+    regenerate_requested = pyqtSignal(str)  # shot_id выбранной строки
 
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("<b>Монтаж</b>"))
+        layout.addWidget(QLabel("<b>Подбор видео</b> — Pexels/Pixabay + CLIP, самый долгий этап"))
+
+        self.stale_banner = QLabel("")
+        self.stale_banner.setWordWrap(True)
+        self.stale_banner.setStyleSheet(
+            "background-color: #fff3cd; color: #856404; padding: 8px; border-radius: 4px;"
+        )
+        self.stale_banner.hide()
+        layout.addWidget(self.stale_banner)
+
+        self.progress_bar = QProgressBar()
+        layout.addWidget(self.progress_bar)
+
+        self.status_label = QLabel("Не запущено")
+        layout.addWidget(self.status_label)
+
+        self.results_list = QListWidget()
+        self.results_list.setIconSize(QSize(96, 54))  # 16:9 миниатюра, читаемо, не раздувает список
+        layout.addWidget(self.results_list)
+
+        start_btn = QPushButton("Начать подбор")
+        start_btn.clicked.connect(self.start_requested.emit)
+        layout.addWidget(start_btn)
+
+        regen_btn = QPushButton("Перегенерировать выбранный шот")
+        regen_btn.clicked.connect(self._on_regenerate_clicked)
+        layout.addWidget(regen_btn)
+
+        self.continue_btn = QPushButton("Дальше — сборка")
+        self.continue_btn.setEnabled(False)
+        self.continue_btn.clicked.connect(self.continue_requested.emit)
+        layout.addWidget(self.continue_btn)
+
+        self._shot_ids = []  # индекс строки списка -> id шота, для точечной перегенерации
+
+    def set_progress(self, current: int, total: int, shot_id: str):
+        self.progress_bar.setMaximum(total)
+        self.progress_bar.setValue(current)
+        self.status_label.setText(f"[{current}/{total}] {shot_id}")
+
+    def set_done(self, footage_path: str, stale: bool = False):
+        """stale=True — эти результаты НЕ из только что завершённого в этой
+        сессии подбора, а подхвачены с диска при открытии/резюмировании
+        проекта (могли быть посчитаны хоть месяц назад, другими промптами,
+        без превью-кадров и т.д.). Явно предупреждаем, а не молча
+        подсовываем как свежие — раньше это и увело в сборку по старому
+        видеоряду без единого сигнала, что данные не пересчитаны."""
+        self.status_label.setText(f"Готово: {footage_path}")
+        self._shot_ids = []
+
+        if stale:
+            mtime_str = ""
+            try:
+                mtime = os.path.getmtime(footage_path)
+                import datetime
+                mtime_str = f" (файл от {datetime.datetime.fromtimestamp(mtime).strftime('%Y-%m-%d %H:%M')})"
+            except OSError:
+                pass
+            self.stale_banner.setText(
+                f"⚠ Показаны результаты ПРЕДЫДУЩЕГО прогона{mtime_str} — не пересчитаны в этой сессии. "
+                f"Если менялись промпты/пороги/эпоха проекта — нажмите «Начать подбор» ниже, чтобы "
+                f"пересобрать заново. Если результат устраивает как есть — можно сразу «Дальше — сборка»."
+            )
+            self.stale_banner.show()
+        else:
+            self.stale_banner.hide()
+
+        try:
+            with open(footage_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.results_list.clear()
+            for scene in data["scenes"]:
+                footage = scene.get("footage")
+                score = footage["score"] if footage else "—"
+                item = QListWidgetItem(f"{scene['id']}  [{scene['status']}]  score={score}")
+                thumb_path = footage.get("thumbnail_path") if footage else None
+                if thumb_path and os.path.exists(thumb_path):
+                    pixmap = QPixmap(thumb_path)
+                    if not pixmap.isNull():
+                        item.setIcon(QIcon(pixmap))
+                self.results_list.addItem(item)
+                self._shot_ids.append(scene["id"])
+        except Exception:
+            pass
+        self.continue_btn.setEnabled(True)
+
+    def _on_regenerate_clicked(self):
+        row = self.results_list.currentRow()
+        if row < 0 or row >= len(self._shot_ids):
+            QMessageBox.warning(self, "Выберите шот", "Сначала выберите строку из списка.")
+            return
+        self.regenerate_requested.emit(self._shot_ids[row])
+
+
+# ---------- 6. Сборка ----------
+
+class AssemblyScreen(QWidget):
+    start_requested = pyqtSignal(str, bool, str, str)  # aspect_ratio, burn_subtitles, style_slug, subtitles_path
+    back_to_matching_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        back_btn = QPushButton("← Назад к подбору видео (проверить/пересобрать видеоряд)")
+        back_btn.clicked.connect(self.back_to_matching_requested.emit)
+        layout.addWidget(back_btn)
+        layout.addWidget(QLabel("<b>Сборка</b> — скачивание клипов, кроссфейд, наложение озвучки"))
+
+        params_label = QLabel(
+            "<b>Фиксированные параметры монтажа</b><br>"
+            "FPS: 25 &nbsp;·&nbsp; Переход: fade 0.5с &nbsp;·&nbsp; Кодек: H.264 + AAC"
+        )
+        params_label.setStyleSheet("background-color: #f2f2f2; padding: 8px; border-radius: 4px;")
+        layout.addWidget(params_label)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Соотношение сторон:"))
@@ -885,11 +976,18 @@ class AssemblyScreen(QWidget):
         self._output_path = None
 
     def set_aspect_ratio(self, aspect_ratio: str):
+        """Подставляет соотношение сторон из manifest.json проекта (например
+        при резюмировании) — не заставляем выбирать заново то, что уже
+        выбрали при создании проекта."""
         idx = self.aspect_ratio.findText(aspect_ratio)
         if idx >= 0:
             self.aspect_ratio.setCurrentIndex(idx)
 
     def set_style_options(self, presets):
+        """presets — [(slug, display_name), ...] из
+        oasis_studio_bridge.list_style_presets(), вызывается снаружи
+        (main_window), сам экран в style_manager не лезет. Пустой список —
+        не ошибка, просто остаётся только пункт «Авто»."""
         self._presets = list(presets)
         current = self.style_combo.currentData()
         self.style_combo.clear()
@@ -904,6 +1002,12 @@ class AssemblyScreen(QWidget):
             self._suggest_style_for_aspect_ratio(self.aspect_ratio.currentText())
 
     def _suggest_style_for_aspect_ratio(self, aspect_ratio: str):
+        """Пресеты называются по ориентации (default_horizontal/vertical/
+        square и их вариации) — при выборе 9:16 логично сразу подставить
+        default_vertical, а не молча оставить «Авто» и рисковать прожечь
+        вертикальное видео горизонтальной плашкой/отступами. Ищем ЛУЧШЕЕ
+        совпадение по подстроке в slug — не только "default_*", чтобы не
+        сломаться на пользовательских пресетах с похожим именем."""
         if not getattr(self, "_presets", None):
             return
         marker = {"16:9": "horizontal", "9:16": "vertical"}.get(aspect_ratio)
@@ -926,6 +1030,11 @@ class AssemblyScreen(QWidget):
         self._suggest_style_for_aspect_ratio(aspect_ratio)
 
     def set_subtitles_path(self, path: str):
+        """Подставляет путь к .srt из manifest.json — но НЕ как непроверяемую
+        истину: путь остаётся видимым и редактируемым полем, потому что этот
+        путь в манифесте реально расходился с фактическим расположением файла
+        (файлы переносили вручную, манифест не обновлялся) — молчаливое
+        отключение чекбокса без объяснения увело в тупик."""
         self.subtitles_path_edit.blockSignals(True)
         self.subtitles_path_edit.setText(path or "")
         self.subtitles_path_edit.blockSignals(False)
@@ -938,7 +1047,7 @@ class AssemblyScreen(QWidget):
         if not exists:
             self.burn_subtitles_checkbox.setChecked(False)
             if path:
-                self.subtitles_status_label.setText(f"⚠ Файл не найден: {path}")
+                self.subtitles_status_label.setText(f"⚠ Файл не найден по этому пути: {path}")
             else:
                 self.subtitles_status_label.setText("⚠ Путь к субтитрам не задан — прожиг недоступен")
         else:
@@ -951,7 +1060,7 @@ class AssemblyScreen(QWidget):
     def _on_browse_subtitles(self):
         path, _ = QFileDialog.getOpenFileName(self, "Выберите файл субтитров", "", "Субтитры (*.srt)")
         if path:
-            self.subtitles_path_edit.setText(path)
+            self.subtitles_path_edit.setText(path)  # textChanged сам вызовет валидацию
 
     def append_log(self, line: str):
         self.log_view.append(line)
@@ -960,6 +1069,7 @@ class AssemblyScreen(QWidget):
         self.status_label.setText(f"Готово: {output_path}")
         self._output_path = output_path
         self.open_btn.setEnabled(True)
+
         try:
             import subprocess
             result = subprocess.run(
@@ -983,6 +1093,10 @@ class AssemblyScreen(QWidget):
             QMessageBox.warning(self, "Не удалось открыть", str(e))
 
     def set_error(self, message: str):
+        # Полная ошибка (может быть длинной ffmpeg-командой без пробельных
+        # точек разрыва — QLabel без переноса на такой строке растягивал
+        # окно на всю ширину нескольких мониторов) идёт в log_view, который
+        # переносит строки штатно. В status_label — только короткая сводка.
         self.log_view.append(message)
         first_line = message.split("\n", 1)[0]
         short = first_line if len(first_line) <= 120 else first_line[:120] + "…"

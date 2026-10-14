@@ -388,7 +388,7 @@ class MainWindow(QMainWindow):
             return
         self.screen_volume_selection.set_volumes(result)
 
-    def _on_volumes_selected(self, selected_indices):
+    def _on_volumes_selected(self, selected_indices, *_ignored):
         """Шаг 1: только скачиваем PDF выбранных томов и считаем страницы (OCR ещё НЕ запускаем)."""
         # Защита от повторного входа на уровне логики (не только UI) — если
         # предыдущий воркер ещё не завершился, новый не запускаем.
