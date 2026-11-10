@@ -303,11 +303,17 @@ class SubtitlesWorker(QThread):
     progress = pyqtSignal(int, str)  # percent (0-100), message
     finished_ok = pyqtSignal(bool, str)  # success, srt_path или сообщение об ошибке
 
-    def __init__(self, audio_path, narration_text_path, language="ru", parent=None):
+    def __init__(self, script_path: str, server_url: str, token: str,
+                 out_path: str, lang: str = "ru",
+                 instruct: str = "Говори серьёзно, документальный стиль, чёткая дикция",
+                 parent=None):
         super().__init__(parent)
-        self.audio_path = audio_path
-        self.narration_text_path = narration_text_path
-        self.language = language
+        self.script_path = script_path
+        self.server_url = server_url.rstrip("/")
+        self.token = token
+        self.out_path = out_path
+        self.lang = lang
+        self.instruct = instruct
 
     def run(self):
         self.log_line.emit("Проверяю subtitle_service...")
@@ -574,6 +580,155 @@ class ElevenLabsWorker(QThread):
         except Exception as e:
             self.finished_ok.emit(False, f"Ошибка озвучки через API: {e}")
 
+
+
+
+class ColabTtsWorker(QThread):
+    """Озвучка через удалённый Colab-сервер (F5-TTS / Edge-TTS + FastAPI).
+
+    Читает script.json и шлёт каждую сцену отдельным POST /generate_tts,
+    затем склеивает WAV-файлы через ffmpeg.
+
+    Прогресс сохраняется: готовые чанки кешируются в <project>/tts_cache/.
+    При повторном запуске уже готовые сцены пропускаются.
+    Для сброса кеша и старта заново — удалить папку tts_cache/.
+
+    POST /generate_tts  { text, language, model="cosyvoice", instruct }
+    Headers: Authorization: Bearer <token>
+    Ответ: audio/wav
+    """
+    log_line = pyqtSignal(str)
+    finished_ok = pyqtSignal(bool, str)  # success, путь к .wav или сообщение об ошибке
+
+    RATE_LIMIT_DELAY = 1.5  # секунд между запросами — защита от бана Edge-TTS
+
+    def __init__(self, script_path: str, server_url: str, token: str,
+                 out_path: str, lang: str = "ru",
+                 instruct: str = "Говори серьёзно, документальный стиль, чёткая дикция",
+                 parent=None):
+        super().__init__(parent)
+        self.script_path = script_path
+        self.server_url = server_url.rstrip("/")
+        self.token = token
+        self.out_path = out_path
+        self.lang = lang
+        self.instruct = instruct
+
+    def _post_tts(self, text: str, out_wav: str) -> None:
+        """Шлёт один запрос, сохраняет WAV. Бросает исключение при ошибке."""
+        import urllib.request, json
+        payload = json.dumps({
+            "text": text,
+            "language": self.lang,
+            "model": "cosyvoice",
+            "instruct": self.instruct,
+        }).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.token}",
+        }
+        req = urllib.request.Request(
+            self.server_url + "/generate_tts",
+            data=payload, headers=headers, method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            wav_bytes = resp.read()
+        if not wav_bytes:
+            raise RuntimeError("Сервер вернул пустой ответ")
+        with open(out_wav, "wb") as f:
+            f.write(wav_bytes)
+
+    def run(self):
+        import json, subprocess, time, os
+        from pathlib import Path as _Path
+
+        try:
+            # ── Читаем сцены ──────────────────────────────────────
+            with open(self.script_path, "r", encoding="utf-8") as f:
+                scenes = json.load(f)
+            scenes = [s for s in scenes if s.get("text", "").strip()]
+            if not scenes:
+                self.finished_ok.emit(False, "script.json не содержит текста сцен.")
+                return
+
+            # ── Папка кеша рядом с narration.wav ─────────────────
+            cache_dir = _Path(self.out_path).parent / "tts_cache"
+            cache_dir.mkdir(exist_ok=True)
+
+            total = len(scenes)
+            cached = sum(1 for i in range(total)
+                        if (cache_dir / f"chunk_{i:03d}.wav").exists())
+            self.log_line.emit(
+                f"Сцен: {total} | уже готово: {cached} | осталось: {total - cached}"
+            )
+
+            # ── Озвучиваем сцены (пропускаем кешированные) ───────
+            for i, scene in enumerate(scenes):
+                chunk_path = cache_dir / f"chunk_{i:03d}.wav"
+
+                if chunk_path.exists():
+                    self.log_line.emit(
+                        f"[{i+1}/{total}] пропуск (кеш): {chunk_path.name}"
+                    )
+                    continue
+
+                text = scene["text"].strip()
+                scene_id = scene.get("id", f"scene_{i+1}")
+                self.log_line.emit(
+                    f"[{i+1}/{total}] {scene_id} ({len(text)} символов)…"
+                )
+
+                # 3 попытки с паузой
+                last_error = None
+                for attempt in range(3):
+                    try:
+                        self._post_tts(text, str(chunk_path))
+                        last_error = None
+                        break
+                    except Exception as e:
+                        last_error = e
+                        self.log_line.emit(
+                            f"  попытка {attempt+1}/3 ошибка: {e}"
+                        )
+                        if attempt < 2:
+                            time.sleep(5)
+
+                if last_error:
+                    self.finished_ok.emit(
+                        False,
+                        f"Ошибка на сцене {scene_id} после 3 попыток: {last_error}\n"
+                        f"Прогресс сохранён — при повторном запуске продолжит с этой сцены."
+                    )
+                    return
+
+                # Пауза между запросами — защита от rate limit
+                if i < total - 1:
+                    time.sleep(self.RATE_LIMIT_DELAY)
+
+            # ── Склеиваем все чанки ───────────────────────────────
+            self.log_line.emit("Склеиваю чанки через ffmpeg…")
+            chunk_files = [str(cache_dir / f"chunk_{i:03d}.wav") for i in range(total)]
+
+            list_file = str(cache_dir / "chunks.txt")
+            with open(list_file, "w") as f:
+                for cf in chunk_files:
+                    f.write(f"file '{os.path.abspath(cf)}'\n")
+
+            result = subprocess.run(
+                ["ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                 "-i", list_file, "-ar", "44100", "-ac", "1", self.out_path],
+                capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                self.finished_ok.emit(False, f"ffmpeg error: {result.stderr[-500:]}")
+                return
+
+            size_kb = os.path.getsize(self.out_path) // 1024
+            self.log_line.emit(f"Готово: {self.out_path} ({size_kb} KB)")
+            self.finished_ok.emit(True, self.out_path)
+
+        except Exception as e:
+            self.finished_ok.emit(False, f"Ошибка Colab TTS: {e}")
 
 class AssembleWorker(QThread):
     """Финальная сборка ролика — повторяет логику assemble_video.main(),

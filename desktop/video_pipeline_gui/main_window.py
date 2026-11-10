@@ -25,7 +25,7 @@ from desktop.video_pipeline_gui.workers import (
     IndexLoadWorker, VolumeListWorker, CasePdfDownloadWorker, CaseOcrWorker,
     assess_source_quality, requested_pages_by_title,
     ScriptWorker, SubtitlesWorker, ShotExpansionWorker, MatchWorker, AssembleWorker,
-    RegenerateShotWorker, ElevenLabsWorker,
+    RegenerateShotWorker, ElevenLabsWorker, ColabTtsWorker,
 )
 from desktop.video_pipeline_gui.tabs.flow_tab import FlowScreen
 
@@ -107,7 +107,8 @@ class MainWindow(QMainWindow):
         self.screen_new_project.create_requested.connect(self._on_create_project)
         self.screen_new_project.browse_archive_requested.connect(self._on_browse_archive)
         self.screen_new_project.resume_requested.connect(self._resume_project)
-        self.screen_new_project.flow_requested.connect(self._on_flow_requested)
+        # flow_requested перенесён на screen_matching (задача 0.3)
+        self.screen_matching.flow_requested.connect(self._on_flow_requested)
         self.screen_case_browser.case_selected.connect(self._on_case_selected)
         self.screen_case_browser.back_requested.connect(lambda: self._goto(self.screen_new_project))
         self.screen_volume_selection.download_requested.connect(self._on_volumes_selected)
@@ -117,6 +118,7 @@ class MainWindow(QMainWindow):
         self.screen_script.continue_requested.connect(self._goto_narration)
         self.screen_narration.audio_selected.connect(self._on_audio_selected)
         self.screen_narration.auto_narration_requested.connect(self._on_auto_narration_requested)
+        self.screen_narration.colab_tts_requested.connect(self._on_colab_tts_requested)
         self.screen_subtitles.start_requested.connect(self._on_start_subtitles)
         self.screen_subtitles.continue_requested.connect(self._on_continue_to_matching)
         self.screen_matching.start_requested.connect(self._on_start_matching)
@@ -236,6 +238,13 @@ class MainWindow(QMainWindow):
             return
 
         if stage == "script":
+            # Если сценарий уже сгенерирован — просто показываем его,
+            # не запускаем воркер заново
+            existing = self.manifest.get_stage("script")
+            if existing and existing.get("output") and os.path.exists(existing["output"]):
+                self.screen_script.load_script(existing["output"])
+                self._goto(self.screen_script)
+                return
             if source.get("type") == "fbi_archive":
                 combined_path = self.manifest.path_for("combined_source.txt")
                 if not os.path.exists(combined_path):
@@ -309,7 +318,8 @@ class MainWindow(QMainWindow):
         вкладка с незавершённым/упавшим этапом молча погасла; плюс сам
         текущий экран."""
         if not self.manifest:
-            self.stage_tabs.set_reachable_stages(set())
+            from desktop.video_pipeline_gui.stage_tabs import STAGES
+            self.stage_tabs.set_reachable_stages({key for key, _ in STAGES})
             self.stage_tabs.set_current_stage("")
             return
         reachable = set(self._visited_stage_tabs)
@@ -327,10 +337,22 @@ class MainWindow(QMainWindow):
         на каждый этап (та же, что при резюмировании), чтобы не заводить
         второй набор навигационных путей вдобавок к _resume_project."""
         if not self.manifest:
+            _LABELS = {"script": "Сценарий", "narration": "Озвучка",
+                       "video_matching": "Подбор видео", "assembly": "Монтаж"}
+            label = _LABELS.get(stage_key, stage_key)
+            QMessageBox.information(self, f"{label} — нет проекта",
+                f"Откройте или создайте проект,\nчтобы перейти к этапу «{label}».")
             return
         if stage_key == "script":
+            script_info = self.manifest.get_stage("script")
+            output = script_info.get("output") if script_info else None
+            if output and os.path.exists(output):
+                self.screen_script.load_script(output)
             self._goto(self.screen_script)
         elif stage_key == "narration":
+            narration_path = self.manifest.path_for("narration_text.txt")
+            if narration_path and os.path.exists(narration_path):
+                self.screen_narration.load_narration_text(narration_path)
             self._goto(self.screen_narration)
         elif stage_key == "video_matching":
             self._on_back_to_matching()  # уже делает set_done(..., stale=True) + _goto
@@ -520,6 +542,25 @@ class MainWindow(QMainWindow):
 
     def _goto_narration(self):
         narration_path = self.manifest.path_for("narration_text.txt")
+        if not os.path.exists(narration_path):
+            script_info = self.manifest.get_stage("script")
+            script_output = script_info.get("output") if script_info else None
+            if script_output and os.path.exists(script_output):
+                import json as _json
+                from pathlib import Path as _Path
+                scenes = _json.loads(_Path(script_output).read_text(encoding="utf-8"))
+                _Path(narration_path).write_text(
+                    "\n\n".join(s["text"] for s in scenes if s.get("text")),
+                    encoding="utf-8",
+                )
+            else:
+                from PyQt5.QtWidgets import QMessageBox
+                QMessageBox.warning(
+                    self, "Нет текста озвучки",
+                    "Файл narration_text.txt не найден и script.json недоступен.\n"
+                    "Убедитесь, что сценарий успешно сгенерирован.",
+                )
+                return
         self.screen_narration.load_narration_text(narration_path)
         self.manifest.set_stage("narration", "waiting_for_user")
         self._goto(self.screen_narration)
@@ -548,6 +589,32 @@ class MainWindow(QMainWindow):
             return
         self.screen_narration.status_label.setText(f"Готово: {result}")
         self._on_audio_selected(result)  # дальше — тот же путь, что и при ручной загрузке
+
+    # ---------- Colab TTS ----------
+
+    def _on_colab_tts_requested(self, server_url: str, token: str):
+        script_info = self.manifest.get_stage("script")
+        script_path = script_info.get("output") if script_info else None
+        if not script_path or not os.path.exists(script_path):
+            from PyQt5.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "Нет сценария",
+                                "script.json не найден — сначала сгенерируйте сценарий.")
+            return
+        lang = self.manifest.data.get("config", {}).get("language", "ru")
+        out_path = self.manifest.path_for("narration.wav")
+        worker = ColabTtsWorker(script_path, server_url, token, out_path, lang=lang, instruct="Говори серьёзно, документальный стиль, чёткая дикция")
+        worker.log_line.connect(self.screen_narration.status_label.setText)
+        worker.finished_ok.connect(self._on_colab_tts_done)
+        self._worker = worker
+        worker.start()
+
+    def _on_colab_tts_done(self, success: bool, result: str):
+        if not success:
+            QMessageBox.critical(self, "Ошибка Colab TTS", result)
+            self.screen_narration.status_label.setText(f"Ошибка: {result}")
+            return
+        self.screen_narration.status_label.setText(f"Готово: {result}")
+        self._on_audio_selected(result)
 
     def _on_start_subtitles(self):
         audio_path = self.manifest.data["source"].get("audio_path")
