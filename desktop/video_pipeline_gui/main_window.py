@@ -602,7 +602,8 @@ class MainWindow(QMainWindow):
             return
         lang = self.manifest.data.get("config", {}).get("language", "ru")
         out_path = self.manifest.path_for("narration.wav")
-        worker = ColabTtsWorker(script_path, server_url, token, out_path, lang=lang, instruct="Говори серьёзно, документальный стиль, чёткая дикция")
+        worker = ColabTtsWorker(script_path, server_url, token, out_path, lang=lang,
+                                     instruct="Говори серьёзно, документальный стиль, чёткая дикция")
         worker.log_line.connect(self.screen_narration.status_label.setText)
         worker.finished_ok.connect(self._on_colab_tts_done)
         self._worker = worker
