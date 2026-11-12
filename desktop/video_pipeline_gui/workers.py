@@ -303,17 +303,11 @@ class SubtitlesWorker(QThread):
     progress = pyqtSignal(int, str)  # percent (0-100), message
     finished_ok = pyqtSignal(bool, str)  # success, srt_path или сообщение об ошибке
 
-    def __init__(self, script_path: str, server_url: str, token: str,
-                 out_path: str, lang: str = "ru",
-                 instruct: str = "Говори серьёзно, документальный стиль, чёткая дикция",
-                 parent=None):
+    def __init__(self, audio_path, narration_text_path, language="ru", parent=None):
         super().__init__(parent)
-        self.script_path = script_path
-        self.server_url = server_url.rstrip("/")
-        self.token = token
-        self.out_path = out_path
-        self.lang = lang
-        self.instruct = instruct
+        self.audio_path = audio_path
+        self.narration_text_path = narration_text_path
+        self.language = language
 
     def run(self):
         self.log_line.emit("Проверяю subtitle_service...")
