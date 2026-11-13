@@ -8,6 +8,9 @@ gui/screens.py
 """
 
 import json
+import re
+from pathlib import Path
+from PyQt5.QtCore import QTimer
 import os
 
 from PyQt5.QtWidgets import (
@@ -73,7 +76,7 @@ class NewProjectScreen(QWidget):
     create_requested = pyqtSignal(str, str, int, str, str)      # book_path, language, duration_minutes, content_mode, aspect_ratio
     browse_archive_requested = pyqtSignal(str, int, str, str)   # language, duration_minutes, content_mode, aspect_ratio
     resume_requested = pyqtSignal(str)                          # project_dir
-    flow_requested = pyqtSignal()
+    # flow_requested перенесён в MatchingScreen (задача 0.3)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -139,13 +142,6 @@ class NewProjectScreen(QWidget):
         self.create_btn = QPushButton("Создать проект и написать сценарий")
         self.create_btn.clicked.connect(self._on_create)
         layout.addWidget(self.create_btn)
-
-        layout.addSpacing(12)
-
-        self.flow_btn = QPushButton("🎬  Flow / Veo 3.1 — генерация видео")
-        self.flow_btn.setToolTip("Открыть экран управления Flow-аккаунтами и генерации клипов через Veo 3.1 Lite")
-        self.flow_btn.clicked.connect(self.flow_requested.emit)
-        layout.addWidget(self.flow_btn)
 
         layout.addStretch()
 
@@ -597,6 +593,59 @@ class VolumeRangeScreen(QWidget):
 
 # ---------- 2. Сценарий ----------
 
+class _SceneBlock(QWidget):
+    """Один блок сцены: метка ID (нередактируемая) + поле текста + поле визуального ряда."""
+
+    def __init__(self, scene: dict, parent=None):
+        super().__init__(parent)
+        self.scene_id = scene["id"]
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 10)
+
+        frame = QFrame()
+        frame.setFrameShape(QFrame.StyledPanel)
+        fl = QVBoxLayout(frame)
+        fl.setContentsMargins(8, 6, 8, 6)
+        fl.setSpacing(4)
+
+        # Нередактируемая метка сцены
+        lbl = QLabel(f"<b>— {scene['id']} —</b>")
+        lbl.setStyleSheet("color: #555; font-size: 11px;")
+        fl.addWidget(lbl)
+
+        # Текст диктора
+        self.text_edit = QTextEdit()
+        self.text_edit.setPlainText(scene.get("text", ""))
+        self.text_edit.setMinimumHeight(80)
+        self.text_edit.setMaximumHeight(180)
+        fl.addWidget(self.text_edit)
+
+        # Нередактируемая метка визуального ряда
+        vis_lbl = QLabel("Визуальный ряд:")
+        vis_lbl.setStyleSheet("color: #555; font-size: 11px; margin-top: 4px;")
+        fl.addWidget(vis_lbl)
+
+        # Визуальный ряд — одна строка на описание
+        visuals = scene.get("visuals", [])
+        self.vis_edit = QTextEdit()
+        self.vis_edit.setPlainText("\n".join(visuals))
+        self.vis_edit.setMinimumHeight(60)
+        self.vis_edit.setMaximumHeight(120)
+        fl.addWidget(self.vis_edit)
+
+        outer.addWidget(frame)
+
+    def get_data(self) -> dict:
+        """Возвращает обновлённые данные сцены."""
+        visuals = [v.strip() for v in self.vis_edit.toPlainText().splitlines() if v.strip()]
+        return {
+            "id": self.scene_id,
+            "text": self.text_edit.toPlainText().strip(),
+            "visuals": visuals,
+        }
+
+
 class ScriptScreen(QWidget):
     continue_requested = pyqtSignal()
 
@@ -605,33 +654,72 @@ class ScriptScreen(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("<b>Сценарий</b> — текст озвучки и визуальные описания по сценам"))
 
-        self.text_view = QTextEdit()
-        self.text_view.setReadOnly(True)
-        layout.addWidget(self.text_view)
+        # Прокручиваемая область с блоками сцен
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        self._blocks_widget = QWidget()
+        self._blocks_layout = QVBoxLayout(self._blocks_widget)
+        self._blocks_layout.setAlignment(Qt.AlignTop)
+        scroll.setWidget(self._blocks_widget)
+        layout.addWidget(scroll, stretch=1)
 
+        btn_row = QHBoxLayout()
+        self.save_btn = QPushButton("💾  Сохранить правки")
+        self.save_btn.setEnabled(False)
+        self.save_btn.clicked.connect(self._on_save)
         continue_btn = QPushButton("Дальше — озвучка")
         continue_btn.clicked.connect(self.continue_requested.emit)
-        layout.addWidget(continue_btn)
+        btn_row.addWidget(self.save_btn)
+        btn_row.addWidget(continue_btn)
+        layout.addLayout(btn_row)
+
+        self._script_path = None
+        self._blocks: list[_SceneBlock] = []
 
     def load_script(self, script_path: str):
+        self._script_path = script_path
         with open(script_path, "r", encoding="utf-8") as f:
             scenes = json.load(f)
 
-        parts = []
+        # Очищаем старые блоки
+        for b in self._blocks:
+            b.deleteLater()
+        self._blocks = []
+
         for scene in scenes:
-            parts.append(f"— {scene['id']} —\n{scene['text']}\n")
-            visuals = scene.get("visuals", [])
-            if visuals:
-                parts.append("Визуальный ряд:\n" + "\n".join(f"  • {v}" for v in visuals))
-            parts.append("")
-        self.text_view.setPlainText("\n".join(parts))
+            block = _SceneBlock(scene)
+            # Любое изменение в блоке активирует кнопку сохранения
+            block.text_edit.textChanged.connect(lambda: self.save_btn.setEnabled(True))
+            block.vis_edit.textChanged.connect(lambda: self.save_btn.setEnabled(True))
+            self._blocks_layout.addWidget(block)
+            self._blocks.append(block)
+
+        self.save_btn.setEnabled(False)
+
+    def _on_save(self):
+        if not self._script_path or not self._blocks:
+            return
+        updated = [b.get_data() for b in self._blocks]
+        with open(self._script_path, "w", encoding="utf-8") as f:
+            json.dump(updated, f, ensure_ascii=False, indent=2)
+        # Перегенерируем narration_text.txt — только текст диктора
+        narration_path = Path(self._script_path).parent / "narration_text.txt"
+        narration_path.write_text(
+            "\n\n".join(s["text"] for s in updated if s.get("text")),
+            encoding="utf-8"
+        )
+        self.save_btn.setEnabled(False)
+        self.save_btn.setText("✓ Сохранено")
+        QTimer.singleShot(2000, lambda: self.save_btn.setText("💾  Сохранить правки"))
 
 
 # ---------- 3. Озвучка ----------
 
 class NarrationScreen(QWidget):
-    audio_selected = pyqtSignal(str)  # audio_path (ручной режим — файл уже готов)
-    auto_narration_requested = pyqtSignal(str)  # voice_id (автоматический режим через API)
+    audio_selected = pyqtSignal(str)          # audio_path (ручной режим — файл уже готов)
+    auto_narration_requested = pyqtSignal(str)  # voice_id (ElevenLabs)
+    colab_tts_requested = pyqtSignal(str, str)  # server_url, token
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -643,6 +731,7 @@ class NarrationScreen(QWidget):
         self.mode_switch.addItems([
             "Вручную (скопировать текст, начитать снаружи, загрузить файл)",
             "Автоматически (ElevenLabs API)",
+            "Colab TTS (F5-TTS / Edge-TTS через туннель)",
         ])
         self.mode_switch.currentIndexChanged.connect(self._on_mode_changed)
         layout.addWidget(self.mode_switch)
@@ -681,6 +770,36 @@ class NarrationScreen(QWidget):
         layout.addWidget(self.auto_widget)
         self.auto_widget.setVisible(False)
 
+        # --- Colab TTS режим ---
+        self.colab_widget = QWidget()
+        colab_layout = QVBoxLayout(self.colab_widget)
+        colab_layout.setContentsMargins(0, 0, 0, 0)
+
+        self._qs_narration = QSettings("biblioteka", "video_studio")
+        colab_layout.addWidget(QLabel("URL Colab TTS-сервера (cloudflare / ngrok):"))
+        self.colab_url_edit = QLineEdit(
+            self._qs_narration.value("colab_tts_url", "")
+        )
+        self.colab_url_edit.setPlaceholderText("https://xxxx.trycloudflare.com")
+        colab_layout.addWidget(self.colab_url_edit)
+
+        colab_layout.addWidget(QLabel("Токен доступа (если настроен):"))
+        self.colab_token_edit = QLineEdit(
+            self._qs_narration.value("colab_tts_token", "")
+        )
+        self.colab_token_edit.setPlaceholderText("оставьте пустым если токен не настроен")
+        self.colab_token_edit.setEchoMode(QLineEdit.Password)
+        colab_layout.addWidget(self.colab_token_edit)
+
+        colab_check_btn = QPushButton("Проверить соединение")
+        colab_check_btn.clicked.connect(self._on_check_colab_server)
+        colab_layout.addWidget(colab_check_btn)
+        self.colab_server_label = QLabel("")
+        colab_layout.addWidget(self.colab_server_label)
+
+        layout.addWidget(self.colab_widget)
+        self.colab_widget.setVisible(False)
+
         continue_btn = QPushButton("Дальше — субтитры")
         continue_btn.clicked.connect(self._on_continue)
         layout.addWidget(continue_btn)
@@ -689,9 +808,9 @@ class NarrationScreen(QWidget):
         layout.addWidget(self.status_label)
 
     def _on_mode_changed(self, index):
-        is_auto = index == 1
-        self.manual_widget.setVisible(not is_auto)
-        self.auto_widget.setVisible(is_auto)
+        self.manual_widget.setVisible(index == 0)
+        self.auto_widget.setVisible(index == 1)
+        self.colab_widget.setVisible(index == 2)
 
     def load_narration_text(self, path: str):
         with open(path, "r", encoding="utf-8") as f:
@@ -705,14 +824,46 @@ class NarrationScreen(QWidget):
         if path:
             self.audio_path_edit.setText(path)
 
+    def _on_check_colab_server(self):
+        url = self.colab_url_edit.text().strip()
+        token = self.colab_token_edit.text().strip()
+        if not url:
+            self.colab_server_label.setText("URL не задан.")
+            return
+        self.colab_server_label.setText("Проверяю…")
+        QApplication.processEvents()
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                url.rstrip("/") + "/",
+                headers={"Authorization": f"Bearer {token}"} if token else {},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                info = resp.read().decode()
+            self.colab_server_label.setText(f"✓ Сервер доступен: {info[:80]}")
+        except Exception as e:
+            self.colab_server_label.setText(f"✗ {e}")
+
     def _on_continue(self):
         if self.mode_switch.currentIndex() == 1:
             voice_id = self.voice_id_edit.text().strip()
             if not voice_id:
                 QMessageBox.warning(self, "Укажите voice_id", "Без voice_id автоматическая озвучка невозможна.")
                 return
-            self.status_label.setText("Запускаю озвучку через API...")
+            self.status_label.setText("Запускаю озвучку через ElevenLabs API...")
             self.auto_narration_requested.emit(voice_id)
+            return
+
+        if self.mode_switch.currentIndex() == 2:
+            url = self.colab_url_edit.text().strip()
+            token = self.colab_token_edit.text().strip()
+            if not url:
+                QMessageBox.warning(self, "Укажите URL", "Введите адрес Colab TTS-сервера.")
+                return
+            self._qs_narration.setValue("colab_tts_url", url)
+            self._qs_narration.setValue("colab_tts_token", token)
+            self.status_label.setText("Отправляю текст на Colab TTS...")
+            self.colab_tts_requested.emit(url, token)
             return
 
         path = self.audio_path_edit.text().strip()
@@ -787,6 +938,7 @@ class MatchingScreen(QWidget):
     start_requested = pyqtSignal()
     continue_requested = pyqtSignal()
     regenerate_requested = pyqtSignal(str)  # shot_id выбранной строки
+    flow_requested = pyqtSignal()           # открыть Flow/Veo (перенесён из NewProjectScreen)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -814,6 +966,11 @@ class MatchingScreen(QWidget):
         start_btn = QPushButton("Начать подбор")
         start_btn.clicked.connect(self.start_requested.emit)
         layout.addWidget(start_btn)
+
+        self.flow_btn = QPushButton("🎬  Flow / Veo 3.1 — генерация видео")
+        self.flow_btn.setToolTip("Для шотов, не найденных в стоке или архиве")
+        self.flow_btn.clicked.connect(self.flow_requested.emit)
+        layout.addWidget(self.flow_btn)
 
         regen_btn = QPushButton("Перегенерировать выбранный шот")
         regen_btn.clicked.connect(self._on_regenerate_clicked)
@@ -876,6 +1033,13 @@ class MatchingScreen(QWidget):
         except Exception:
             pass
         self.continue_btn.setEnabled(True)
+
+    def set_error(self, message: str):
+        """AttributeError при ошибке подбора — баг 0.5. Теперь исправлен."""
+        first = message.split("\n", 1)[0]
+        short = first if len(first) <= 120 else first[:120] + "…"
+        self.status_label.setText(f"Ошибка: {short}")
+        self.continue_btn.setEnabled(False)
 
     def _on_regenerate_clicked(self):
         row = self.results_list.currentRow()
