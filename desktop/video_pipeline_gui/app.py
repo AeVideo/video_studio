@@ -12,7 +12,7 @@ from datetime import datetime
 from dotenv import load_dotenv
 from PyQt5.QtWidgets import QApplication
 
-load_dotenv()  # ключи DEEPSEEK_API_KEY / PEXELS_API_KEY / PIXABAY_API_KEY из .env
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env"))  # ключи DEEPSEEK_API_KEY / PEXELS_API_KEY / PIXABAY_API_KEY из .env
 
 from services import service_manager
 from desktop.video_pipeline_gui.main_window import MainWindow
