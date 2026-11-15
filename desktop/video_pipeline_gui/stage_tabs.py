@@ -35,6 +35,7 @@ STAGES = [
 
 class StageTabBar(QWidget):
     stage_clicked = pyqtSignal(str)  # ключ этапа из STAGES
+    new_project_clicked = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -42,11 +43,19 @@ class StageTabBar(QWidget):
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(4)
 
+        new_btn = QPushButton("⊕ Новый")
+        new_btn.setToolTip("Создать новый проект")
+        new_btn.clicked.connect(self.new_project_clicked.emit)
+        new_btn.setStyleSheet("QPushButton { padding: 6px 10px; border: 1px solid #1976d2; "
+                              "border-radius: 4px; color: #1976d2; background: transparent; }"
+                              "QPushButton:hover { background: #e3f2fd; }")
+        layout.addWidget(new_btn)
+
         self._buttons = {}
         for key, label in STAGES:
             btn = QPushButton(label)
             btn.setCheckable(True)
-            btn.setEnabled(False)  # включаются через set_reachable_stages по мере готовности проекта
+            btn.setEnabled(True)   # всегда кликабельны; что показать — решает MainWindow
             btn.clicked.connect(lambda _checked, k=key: self.stage_clicked.emit(k))
             layout.addWidget(btn)
             self._buttons[key] = btn
@@ -61,10 +70,8 @@ class StageTabBar(QWidget):
         )
 
     def set_reachable_stages(self, reachable: set):
-        """reachable — множество ключей этапов, куда можно кликнуть прямо
-        сейчас (обычно: всё с status=='done' в манифесте, плюс тот этап,
-        на экране которого пользователь находится в данный момент, даже
-        если он ещё не завершён)."""
+        """reachable — множество ключей этапов. По умолчанию передаётся
+        полный набор (кнопки всегда активны); MainWindow может сузить если нужно."""
         for key, btn in self._buttons.items():
             btn.setEnabled(key in reachable)
 

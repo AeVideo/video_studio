@@ -53,6 +53,7 @@ class MainWindow(QMainWindow):
 
         self.stage_tabs = StageTabBar()
         self.stage_tabs.stage_clicked.connect(self._on_stage_tab_clicked)
+        self.stage_tabs.new_project_clicked.connect(self._on_new_project_clicked)
         central_layout.addWidget(self.stage_tabs)
 
         self.stack = QStackedWidget()
@@ -331,6 +332,20 @@ class MainWindow(QMainWindow):
             reachable.add(current)
         self.stage_tabs.set_reachable_stages(reachable)
         self.stage_tabs.set_current_stage(current or "")
+
+    def _on_new_project_clicked(self):
+        """Кнопка ⊕ Новый — сброс текущего проекта и возврат на стартовый экран."""
+        if self.manifest:
+            reply = QMessageBox.question(
+                self, "Новый проект",
+                "Текущий проект будет закрыт. Продолжить?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+            )
+            if reply != QMessageBox.Yes:
+                return
+        self.manifest = None
+        self._refresh_recent_projects()
+        self._goto(self.screen_new_project)
 
     def _on_stage_tab_clicked(self, stage_key: str):
         """Клик по вкладке — переиспользует уже существующую логику входа
