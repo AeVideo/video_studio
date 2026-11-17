@@ -107,7 +107,7 @@ class NewProjectScreen(QWidget):
 
         row = QHBoxLayout()
         self.book_path_edit = QLineEdit()
-        self.book_path_edit.setPlaceholderText("Путь к .txt файлу источника")
+        self.book_path_edit.setPlaceholderText("Путь к .txt или .fb2 файлу источника")
         self.browse_btn = QPushButton("Обзор...")
         self.browse_btn.clicked.connect(self._browse)
         row.addWidget(self.book_path_edit)
@@ -143,6 +143,17 @@ class NewProjectScreen(QWidget):
         self.create_btn.clicked.connect(self._on_create)
         layout.addWidget(self.create_btn)
 
+        # Статус генерации — скрыт пока не запущено
+        self.script_status_label = QLabel("")
+        self.script_status_label.setWordWrap(True)
+        self.script_status_label.setVisible(False)
+        layout.addWidget(self.script_status_label)
+
+        self.script_progress = QProgressBar()
+        self.script_progress.setRange(0, 0)  # бесконечный спиннер
+        self.script_progress.setVisible(False)
+        layout.addWidget(self.script_progress)
+
         layout.addStretch()
 
     def set_recent_projects(self, projects: list):
@@ -171,7 +182,7 @@ class NewProjectScreen(QWidget):
         )
 
     def _browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Выберите источник", "", "Текст (*.txt)")
+        path, _ = QFileDialog.getOpenFileName(self, "Выберите источник", "", "Текст и книги (*.txt *.fb2);;Текст (*.txt);;FB2 книга (*.fb2)")
         if path:
             self.book_path_edit.setText(path)
 
@@ -186,10 +197,57 @@ class NewProjectScreen(QWidget):
         if not book_path or not os.path.exists(book_path):
             QMessageBox.warning(self, "Проверьте путь", "Файл источника не найден.")
             return
-        self.create_requested.emit(
-            book_path, self.language.currentText(), self.duration.value(),
-            self.content_mode.currentData(), self.aspect_ratio.currentText(),
+
+        # Показываем что именно пойдёт на генерацию и просим подтверждение
+        import os as _os
+        fname = _os.path.basename(book_path)
+        fsize_kb = _os.path.getsize(book_path) // 1024
+        lang = self.language.currentText()
+        duration = self.duration.value()
+        mode = self.content_mode.currentData()
+        aspect = self.aspect_ratio.currentText()
+
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Подтвердите генерацию сценария")
+        msg.setIcon(QMessageBox.Question)
+        msg.setText("Запустить генерацию сценария через DeepSeek?")
+        msg.setInformativeText(
+            f"Файл: {fname} ({fsize_kb} KB)\n"
+            f"Язык: {lang} | Длительность: {duration} мин.\n"
+            f"Режим: {mode} | Формат: {aspect}\n\n"
+            f"Это платный запрос к DeepSeek API."
         )
+        msg.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
+        msg.setDefaultButton(QMessageBox.Cancel)
+        if msg.exec_() != QMessageBox.Ok:
+            return
+
+        # Блокируем кнопку чтобы исключить повторные нажатия
+        self.create_btn.setEnabled(False)
+        self.create_btn.setText("Генерация... подождите")
+
+        self.create_requested.emit(book_path, lang, duration, mode, aspect)
+
+    def unlock_create_btn(self):
+        """Вызывается из main_window когда воркер завершился (успех или ошибка)."""
+        self.create_btn.setEnabled(True)
+        self.create_btn.setText("Создать проект и написать сценарий")
+        self.resume_btn.setEnabled(True)
+        self.script_progress.setVisible(False)
+
+    def show_script_progress(self, message="Генерирую сценарий через DeepSeek..."):
+        """Показывает прогресс-бар и статус, блокирует обе кнопки."""
+        self.create_btn.setEnabled(False)
+        self.create_btn.setText("Генерация... подождите")
+        self.resume_btn.setEnabled(False)
+        self.script_status_label.setText(message)
+        self.script_status_label.setVisible(True)
+        self.script_progress.setVisible(True)
+
+    def update_script_status(self, message: str):
+        """Обновляет текст статуса во время генерации."""
+        self.script_status_label.setText(message)
+        self.script_status_label.setVisible(True)
 
 
 # ---------- 1б. Браузер дел FBI Vault ----------
@@ -731,7 +789,7 @@ class NarrationScreen(QWidget):
         self.mode_switch.addItems([
             "Вручную (скопировать текст, начитать снаружи, загрузить файл)",
             "Автоматически (ElevenLabs API)",
-            "Colab TTS (F5-TTS / Edge-TTS через туннель)",
+            "Colab TTS (VoxCPM2 / CosyVoice через туннель)",
         ])
         self.mode_switch.currentIndexChanged.connect(self._on_mode_changed)
         layout.addWidget(self.mode_switch)
@@ -953,6 +1011,25 @@ class MatchingScreen(QWidget):
         self.stale_banner.hide()
         layout.addWidget(self.stale_banner)
 
+        # ── CLIP сервер (опционально) ──────────────────────────────
+        from PyQt5.QtWidgets import QGroupBox, QFormLayout
+        clip_group = QGroupBox("CLIP сервер (Colab / удалённый)")
+        clip_form = QFormLayout(clip_group)
+        self.clip_url_edit = QLineEdit()
+        self.clip_url_edit.setPlaceholderText("https://xxxx.ngrok-free.app")
+        self.clip_token_edit = QLineEdit()
+        self.clip_token_edit.setPlaceholderText("токен доступа")
+        self.clip_token_edit.setEchoMode(QLineEdit.Password)
+        clip_check_btn = QPushButton("Проверить")
+        self.clip_server_label = QLabel("")
+        clip_check_btn.clicked.connect(self._on_check_clip_server)
+        clip_form.addRow("URL:", self.clip_url_edit)
+        clip_form.addRow("Токен:", self.clip_token_edit)
+        clip_form.addRow("", clip_check_btn)
+        clip_form.addRow("", self.clip_server_label)
+        layout.addWidget(clip_group)
+        # ──────────────────────────────────────────────────────────
+
         self.progress_bar = QProgressBar()
         layout.addWidget(self.progress_bar)
 
@@ -1040,6 +1117,32 @@ class MatchingScreen(QWidget):
         short = first if len(first) <= 120 else first[:120] + "…"
         self.status_label.setText(f"Ошибка: {short}")
         self.continue_btn.setEnabled(False)
+
+    def _on_check_clip_server(self):
+        url = self.clip_url_edit.text().strip()
+        token = self.clip_token_edit.text().strip()
+        if not url:
+            self.clip_server_label.setText("URL не задан.")
+            return
+        self.clip_server_label.setText("Проверяю…")
+        QApplication.processEvents()
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                url.rstrip("/") + "/",
+                headers={"Authorization": f"Bearer {token}"} if token else {},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                info = resp.read().decode()
+            self.clip_server_label.setText(f"✓ Сервер доступен: {info[:80]}")
+        except Exception as e:
+            self.clip_server_label.setText(f"✗ {e}")
+
+    def get_clip_server_url(self) -> str:
+        return self.clip_url_edit.text().strip()
+
+    def get_clip_server_token(self) -> str:
+        return self.clip_token_edit.text().strip()
 
     def _on_regenerate_clicked(self):
         row = self.results_list.currentRow()
