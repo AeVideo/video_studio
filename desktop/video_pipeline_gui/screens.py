@@ -1355,7 +1355,7 @@ class AssemblyScreen(QWidget):
             return
         import subprocess
         try:
-            subprocess.Popen(["xdg-open", self._output_path])
+            subprocess.Popen(["xdg-open", self._output_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
             QMessageBox.warning(self, "Не удалось открыть", str(e))
 
