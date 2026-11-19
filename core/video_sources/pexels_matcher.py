@@ -599,6 +599,21 @@ class ClipScorer:
             features = self.model.encode_image(tensor)
             return features / features.norm(dim=-1, keepdim=True)
 
+    def embed_image_file(self, path: str):
+        """Скорит локальный файл кадра — используется в archive_org_search."""
+        self._ensure_loaded()
+        try:
+            from PIL import Image
+            import torch
+            image = Image.open(path).convert("RGB")
+            with torch.no_grad():
+                tensor = self.preprocess(image).unsqueeze(0).to(self.device)
+                features = self.model.encode_image(tensor)
+                return features / features.norm(dim=-1, keepdim=True)
+        except Exception as e:
+            print(f"    embed_image_file error: {e}")
+            return None
+
     def download_image_url(self, url: str, dest_path: str) -> bool:
         """Скачивает картинку по URL на диск (для превью выбранного кадра
         в GUI). Возвращает False вместо исключения — превью необязательно
@@ -698,6 +713,17 @@ class RemoteClipScorer:
 
     def embed_image_url(self, url: str) -> Optional[torch.Tensor]:
         return self._post("/embed_image", {"url": url})
+
+    def embed_image_file(self, path: str):
+        """Шлёт локальный кадр на сервер как base64."""
+        try:
+            import base64
+            with open(path, "rb") as f:
+                b64 = base64.b64encode(f.read()).decode()
+            return self._post("/embed_image", {"base64": b64})
+        except Exception as e:
+            print(f"    embed_image_file error: {e}")
+            return None
 
     def download_image_url(self, url: str, dest_path: str) -> bool:
         """Делегируется локально — превью скачивает сам клиент, не сервер."""

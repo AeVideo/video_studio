@@ -284,29 +284,10 @@ def find_best_offset(video_url: str, duration: float, query: str, clip_scorer: "
         frame_path = os.path.join(work_dir, f"frame_{i}.jpg")
         if not _extract_frame_at(video_url, ts, frame_path, verbose=(i == 0)):
             return None
-        try:
-            from PIL import Image
-            import torch
-            image = Image.open(frame_path).convert("RGB")
-            with torch.no_grad():
-                # .to(clip_scorer.device) обязателен — без него тензор
-                # остаётся на CPU по умолчанию, а модель (после GPU-фикса
-                # ClipScorer.embed_text/embed_image_url) теперь на cuda на
-                # Colab. Несовпадение устройств кидает RuntimeError на
-                # КАЖДОМ кадре, который тихо проглатывался общим except
-                # ниже — Archive.org на GPU молча никогда не находил ни
-                # одного совпадения, что выглядело как "почти не
-                # используется", а на деле было полностью сломано этим
-                # багом (независимая от pexels_matcher.py копия
-                # CLIP-инференса, обращается к clip_scorer.model напрямую,
-                # в обход embed_image_url — тот фикс её не касался).
-                tensor = clip_scorer.preprocess(image).unsqueeze(0).to(clip_scorer.device)
-                features = clip_scorer.model.encode_image(tensor)
-                img_emb = features / features.norm(dim=-1, keepdim=True)
-                sim = (img_emb @ text_embedding.T).item()
-        except Exception as e:
-            print(f"    не удалось оценить кадр на {ts}с: {e}")
+        img_emb = clip_scorer.embed_image_file(frame_path)
+        if img_emb is None:
             return None
+        sim = (img_emb @ text_embedding.T).item()
         return (sim, ts, frame_path)
 
     try:
