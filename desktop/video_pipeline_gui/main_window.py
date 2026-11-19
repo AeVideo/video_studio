@@ -53,7 +53,6 @@ class MainWindow(QMainWindow):
 
         self.stage_tabs = StageTabBar()
         self.stage_tabs.stage_clicked.connect(self._on_stage_tab_clicked)
-        self.stage_tabs.new_project_clicked.connect(self._on_new_project_clicked)
         central_layout.addWidget(self.stage_tabs)
 
         self.stack = QStackedWidget()
@@ -239,18 +238,30 @@ class MainWindow(QMainWindow):
             return
 
         if stage == "script":
-            # Если сценарий уже сгенерирован — просто показываем его,
-            # не запускаем воркер заново
+            # Если сценарий уже существует на диске — показываем его БЕЗ генерации.
+            # Это защита от случайного повторного запуска при возврате в проект.
             existing = self.manifest.get_stage("script")
             if existing and existing.get("output") and os.path.exists(existing["output"]):
                 self.screen_script.load_script(existing["output"])
                 self._goto(self.screen_script)
                 return
+
+            # Если статус "running" или "error" — спрашиваем прежде чем генерировать
+            existing_status = (existing or {}).get("status", "pending")
+            if existing_status in ("running", "error"):
+                reply = QMessageBox.question(
+                    self, "Перегенерировать сценарий?",
+                    f"Предыдущая генерация завершилась со статусом «{existing_status}».\n"
+                    "Запустить генерацию заново? Это платный запрос к DeepSeek.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if reply != QMessageBox.Yes:
+                    return
+
             if source.get("type") == "fbi_archive":
                 combined_path = self.manifest.path_for("combined_source.txt")
                 if not os.path.exists(combined_path):
-                    # скрапинг не был доведён до конца в прошлый раз — начинаем
-                    # заново с выбора томов, а не со всего мастера сначала
                     self._pending_case_url = source["case_url"]
                     self._pending_project_dir = project_dir
                     self.screen_volume_selection.set_loading()
@@ -263,14 +274,24 @@ class MainWindow(QMainWindow):
                 book_path = combined_path
             else:
                 book_path = source.get("path")
+                if not book_path or not os.path.exists(book_path):
+                    QMessageBox.critical(
+                        self, "Файл источника не найден",
+                        f"Не могу найти файл:\n{book_path}\n\n"
+                        "Проверьте что файл не был перемещён или удалён."
+                    )
+                    return
 
             self.manifest.set_stage("script", "running")
             worker = ScriptWorker(
                 book_path, config.get("duration_minutes"), config.get("language"),
                 project_dir, content_mode=config.get("content_mode", "documentary"),
             )
+            worker.log_line.connect(self.screen_new_project.update_script_status)
             worker.finished_ok.connect(self._on_script_done)
             self._worker = worker
+            self.screen_new_project.show_script_progress()
+            self._goto(self.screen_new_project)
             worker.start()
             return
 
@@ -332,20 +353,6 @@ class MainWindow(QMainWindow):
             reachable.add(current)
         self.stage_tabs.set_reachable_stages(reachable)
         self.stage_tabs.set_current_stage(current or "")
-
-    def _on_new_project_clicked(self):
-        """Кнопка ⊕ Новый — сброс текущего проекта и возврат на стартовый экран."""
-        if self.manifest:
-            reply = QMessageBox.question(
-                self, "Новый проект",
-                "Текущий проект будет закрыт. Продолжить?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
-            )
-            if reply != QMessageBox.Yes:
-                return
-        self.manifest = None
-        self._refresh_recent_projects()
-        self._goto(self.screen_new_project)
 
     def _on_stage_tab_clicked(self, stage_key: str):
         """Клик по вкладке — переиспользует уже существующую логику входа
@@ -522,13 +529,42 @@ class MainWindow(QMainWindow):
             self.manifest.data["config"]["language"], self.manifest.project_dir,
             content_mode=self.manifest.data["config"].get("content_mode", "documentary"),
         )
+        worker.log_line.connect(self.screen_new_project.update_script_status)
         worker.finished_ok.connect(self._on_script_done)
         self._worker = worker
+        self.screen_new_project.show_script_progress()
+        self._goto(self.screen_new_project)
         worker.start()
 
+    @staticmethod
+    def _slugify(name: str) -> str:
+        """Транслитерирует кириллицу и делает безопасный slug для папки."""
+        RU = {
+            'а':'a','б':'b','в':'v','г':'g','д':'d','е':'e','ё':'yo','ж':'zh',
+            'з':'z','и':'i','й':'y','к':'k','л':'l','м':'m','н':'n','о':'o',
+            'п':'p','р':'r','с':'s','т':'t','у':'u','ф':'f','х':'kh','ц':'ts',
+            'ч':'ch','ш':'sh','щ':'sch','ъ':'','ы':'y','ь':'','э':'e','ю':'yu',
+            'я':'ya',
+        }
+        result = []
+        for ch in name.lower():
+            result.append(RU.get(ch, ch))
+        slug = ''.join(result)
+        import re as _re
+        slug = _re.sub(r'[^a-z0-9]+', '-', slug)
+        slug = slug.strip('-')[:60]
+        return slug or 'project'
+
     def _on_create_project(self, book_path, language, duration_minutes, content_mode, aspect_ratio):
-        project_id = os.path.splitext(os.path.basename(book_path))[0]
-        project_dir = os.path.join(PROJECTS_ROOT, project_id)
+        raw_name = os.path.splitext(os.path.basename(book_path))[0]
+        project_id = self._slugify(raw_name)
+        # Если папка уже существует — добавляем суффикс чтобы не затереть старый проект
+        base_dir = os.path.join(PROJECTS_ROOT, project_id)
+        project_dir = base_dir
+        counter = 2
+        while os.path.exists(project_dir):
+            project_dir = f"{base_dir}-{counter}"
+            counter += 1
 
         self._visited_stage_tabs = set()
         self.manifest = ProjectManifest.create(
@@ -540,14 +576,27 @@ class MainWindow(QMainWindow):
         self.manifest.set_stage("script", "running")
 
         worker = ScriptWorker(book_path, duration_minutes, language, project_dir, content_mode=content_mode)
+        worker.log_line.connect(self.screen_new_project.update_script_status)
         worker.finished_ok.connect(self._on_script_done)
         self._worker = worker
+        self.screen_new_project.show_script_progress()
         worker.start()
 
     def _on_script_done(self, success, result):
+        # Разблокируем кнопку создания проекта в любом случае
+        if hasattr(self.screen_new_project, "unlock_create_btn"):
+            self.screen_new_project.unlock_create_btn()
         if not success:
-            QMessageBox.critical(self, "Ошибка сценария", result)
+            self.screen_new_project.update_script_status(f"Ошибка: {result}")
             self.manifest.set_stage("script", "error", error=result)
+            # Показываем полный текст ошибки чтобы было понятно что произошло
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Ошибка генерации сценария")
+            msg.setIcon(QMessageBox.Critical)
+            msg.setText("Генерация сценария завершилась с ошибкой.")
+            msg.setDetailedText(result)
+            msg.setInformativeText(result[:300] if len(result) > 300 else result)
+            msg.exec_()
             return
         self.manifest.set_stage("script", "done", output=result)
         self.screen_script.load_script(result)
@@ -560,6 +609,12 @@ class MainWindow(QMainWindow):
         if not os.path.exists(narration_path):
             script_info = self.manifest.get_stage("script")
             script_output = script_info.get("output") if script_info else None
+            # Fallback: ищем script.json прямо в папке проекта
+            if not script_output or not os.path.exists(script_output):
+                fallback = os.path.join(self.manifest.project_dir, "script.json")
+                if os.path.exists(fallback):
+                    script_output = fallback
+                    self.manifest.set_stage("script", "done", output=script_output)
             if script_output and os.path.exists(script_output):
                 import json as _json
                 from pathlib import Path as _Path
@@ -610,11 +665,19 @@ class MainWindow(QMainWindow):
     def _on_colab_tts_requested(self, server_url: str, token: str):
         script_info = self.manifest.get_stage("script")
         script_path = script_info.get("output") if script_info else None
+
+        # Fallback: если путь из манифеста не работает — ищем script.json в папке проекта
         if not script_path or not os.path.exists(script_path):
-            from PyQt5.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Нет сценария",
-                                "script.json не найден — сначала сгенерируйте сценарий.")
-            return
+            fallback = os.path.join(self.manifest.project_dir, "script.json")
+            if os.path.exists(fallback):
+                script_path = fallback
+                # Восстанавливаем запись в манифесте чтобы в следующий раз работало
+                self.manifest.set_stage("script", "done", output=script_path)
+            else:
+                from PyQt5.QtWidgets import QMessageBox
+                QMessageBox.warning(self, "Нет сценария",
+                                    "script.json не найден — сначала сгенерируйте сценарий.")
+                return
         lang = self.manifest.data.get("config", {}).get("language", "ru")
         out_path = self.manifest.path_for("narration.wav")
         worker = ColabTtsWorker(script_path, server_url, token, out_path, lang=lang,
@@ -690,6 +753,8 @@ class MainWindow(QMainWindow):
         self.manifest.set_stage("video_matching", "running")
         worker = MatchWorker(shots_path, out_path, pexels_key, pixabay_key=pixabay_key,
                               aspect_ratio=aspect_ratio)
+        worker.clip_server_url = self.screen_matching.get_clip_server_url()
+        worker.clip_server_token = self.screen_matching.get_clip_server_token()
         worker.progress.connect(self.screen_matching.set_progress)
         worker.finished_ok.connect(self._on_matching_done)
         self._worker = worker
@@ -712,6 +777,8 @@ class MainWindow(QMainWindow):
         self.screen_matching.status_label.setText(f"Перегенерирую {shot_id}...")
         worker = RegenerateShotWorker(footage_path, shot_id, pexels_key, pixabay_key=pixabay_key,
                                        aspect_ratio=aspect_ratio)
+        worker.clip_server_url = self.screen_matching.get_clip_server_url()
+        worker.clip_server_token = self.screen_matching.get_clip_server_token()
         worker.finished_ok.connect(self._on_shot_regenerated)
         self._worker = worker
         worker.start()

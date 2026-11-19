@@ -242,23 +242,47 @@ def combine_narrative_roles(roles):
 
 
 class ScriptWorker(QThread):
-    """Источник -> истории (бэклог) + сценарий первой истории."""
+    """Источник (.txt / .fb2) -> истории (бэклог) + сценарий первой истории.
+
+    Умная загрузка: файл не читается целиком — применяется стратегия
+    сэмплирования в зависимости от content_mode и размера файла.
+    Стратегии: full / sample / beginning / middle / ending / chapters.
+    """
     log_line = pyqtSignal(str)
     finished_ok = pyqtSignal(bool, str)  # success, путь к script.json или сообщение об ошибке
 
-    def __init__(self, book_path, duration_minutes, language, out_dir, content_mode="documentary", parent=None):
+    def __init__(self, book_path, duration_minutes, language, out_dir,
+                 content_mode="documentary",
+                 strategy=None,        # None = авто по content_mode
+                 chapter_index=None,   # для strategy='chapters'
+                 parent=None):
         super().__init__(parent)
         self.book_path = book_path
         self.duration_minutes = duration_minutes
         self.language = language
         self.out_dir = out_dir
         self.content_mode = content_mode
+        self.strategy = strategy
+        self.chapter_index = chapter_index
 
     def run(self):
         try:
+            from core.script.source_loader import load_source
             client = book_to_script.get_client()
-            with open(self.book_path, "r", encoding="utf-8") as f:
-                book_text = f.read()
+
+            # Умная загрузка — сэмплирование вместо f.read() целиком
+            book_text, src_info = load_source(
+                self.book_path,
+                content_mode=self.content_mode,
+                strategy=self.strategy,
+                chapter_index=self.chapter_index,
+            )
+            self.log_line.emit(
+                f"Источник: {src_info['file_type'].upper()} | "
+                f"{src_info['total_chars']//1000}k символов всего | "
+                f"передаю {src_info['returned_chars']//1000}k (стратегия: {src_info['strategy']}) | "
+                f"глав найдено: {src_info['chapters_count']}"
+            )
 
             self.log_line.emit("Разбиваю источник на самостоятельные истории...")
             stories = book_to_script.split_book_into_stories(book_text, client, language=self.language)
@@ -433,6 +457,8 @@ class MatchWorker(QThread):
         self.pixabay_key = pixabay_key
         self.orientation = "portrait" if aspect_ratio == "9:16" else "landscape"
         self._cancelled = False
+        self.clip_server_url = ""
+        self.clip_server_token = ""
 
     def cancel(self):
         self._cancelled = True
@@ -456,7 +482,7 @@ class MatchWorker(QThread):
             scenes = data["scenes"]
 
             deepseek_client = pexels_matcher.get_deepseek_client()
-            clip_scorer = pexels_matcher.ClipScorer()
+            clip_scorer = pexels_matcher.RemoteClipScorer(self.clip_server_url, self.clip_server_token) if self.clip_server_url else pexels_matcher.ClipScorer()
             used_ids = set()
             thumbnails_dir = os.path.join(os.path.dirname(os.path.abspath(self.out_path)),
                                            pexels_matcher.THUMBNAILS_DIR_NAME)
@@ -509,6 +535,8 @@ class RegenerateShotWorker(QThread):
         self.pexels_key = pexels_key
         self.pixabay_key = pixabay_key
         self.orientation = "portrait" if aspect_ratio == "9:16" else "landscape"
+        self.clip_server_url = ""
+        self.clip_server_token = ""
 
     def run(self):
         try:
@@ -530,7 +558,7 @@ class RegenerateShotWorker(QThread):
             }
 
             deepseek_client = pexels_matcher.get_deepseek_client()
-            clip_scorer = pexels_matcher.ClipScorer()
+            clip_scorer = pexels_matcher.RemoteClipScorer(self.clip_server_url, self.clip_server_token) if self.clip_server_url else pexels_matcher.ClipScorer()
             thumbnails_dir = os.path.join(os.path.dirname(os.path.abspath(self.footage_path)),
                                            pexels_matcher.THUMBNAILS_DIR_NAME)
 
@@ -578,7 +606,12 @@ class ElevenLabsWorker(QThread):
 
 
 class ColabTtsWorker(QThread):
-    """Озвучка через удалённый Colab-сервер (F5-TTS / Edge-TTS + FastAPI).
+    """Озвучка через удалённый Colab-сервер + FastAPI.
+
+    Поддерживаемые бэкенды (определяются автоматически по GET /):
+      • voxcpm2   — VoxCPM2, поле mode=clone/ultimate/design
+      • cosyvoice — CosyVoice 2, поле model=cosyvoice
+      • edge      — Edge-TTS (резерв)
 
     Читает script.json и шлёт каждую сцену отдельным POST /generate_tts,
     затем склеивает WAV-файлы через ffmpeg.
@@ -587,18 +620,19 @@ class ColabTtsWorker(QThread):
     При повторном запуске уже готовые сцены пропускаются.
     Для сброса кеша и старта заново — удалить папку tts_cache/.
 
-    POST /generate_tts  { text, language, model="cosyvoice", instruct }
+    POST /generate_tts  { text, language, mode/model, instruct }
     Headers: Authorization: Bearer <token>
     Ответ: audio/wav
     """
     log_line = pyqtSignal(str)
     finished_ok = pyqtSignal(bool, str)  # success, путь к .wav или сообщение об ошибке
 
-    RATE_LIMIT_DELAY = 1.5  # секунд между запросами — защита от бана Edge-TTS
+    RATE_LIMIT_DELAY = 1.5  # секунд между запросами
 
     def __init__(self, script_path: str, server_url: str, token: str,
                  out_path: str, lang: str = "ru",
                  instruct: str = "Говори серьёзно, документальный стиль, чёткая дикция",
+                 voxcpm_mode: str = "clone",
                  parent=None):
         super().__init__(parent)
         self.script_path = script_path
@@ -607,16 +641,55 @@ class ColabTtsWorker(QThread):
         self.out_path = out_path
         self.lang = lang
         self.instruct = instruct
+        self.voxcpm_mode = voxcpm_mode  # clone | ultimate | design
+        self._backend = None  # определяется в run() через GET /
+
+    def _detect_backend(self) -> str:
+        """GET / → определяем бэкенд по полю models в ответе сервера.
+        Возвращает: 'voxcpm2' | 'cosyvoice' | 'edge' | 'unknown'.
+        """
+        import urllib.request, json
+        try:
+            req = urllib.request.Request(
+                self.server_url + "/",
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read())
+            models = data.get("models", [])
+            if "voxcpm2" in models:
+                return "voxcpm2"
+            if "cosyvoice" in models:
+                return "cosyvoice"
+            if "edge" in models:
+                return "edge"
+            return "unknown"
+        except Exception as e:
+            self.log_line.emit(f"Не удалось определить бэкенд: {e} — используем cosyvoice")
+            return "cosyvoice"
 
     def _post_tts(self, text: str, out_wav: str) -> None:
         """Шлёт один запрос, сохраняет WAV. Бросает исключение при ошибке."""
         import urllib.request, json
-        payload = json.dumps({
-            "text": text,
-            "language": self.lang,
-            "model": "cosyvoice",
-            "instruct": self.instruct,
-        }).encode("utf-8")
+
+        # Формируем payload под конкретный бэкенд
+        if self._backend == "voxcpm2":
+            payload_dict = {
+                "text": text,
+                "language": self.lang,
+                "mode": self.voxcpm_mode,
+                "instruct": self.instruct,
+            }
+        else:
+            # cosyvoice / edge / unknown — старый формат
+            payload_dict = {
+                "text": text,
+                "language": self.lang,
+                "model": "cosyvoice",
+                "instruct": self.instruct,
+            }
+
+        payload = json.dumps(payload_dict).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.token}",
@@ -637,6 +710,10 @@ class ColabTtsWorker(QThread):
         from pathlib import Path as _Path
 
         try:
+            # ── Определяем бэкенд по ответу сервера ──────────────
+            self._backend = self._detect_backend()
+            self.log_line.emit(f"Бэкенд TTS: {self._backend}")
+
             # ── Читаем сцены ──────────────────────────────────────
             with open(self.script_path, "r", encoding="utf-8") as f:
                 scenes = json.load(f)

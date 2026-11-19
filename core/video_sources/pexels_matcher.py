@@ -667,6 +667,80 @@ class ClipScorer:
         }
 
 
+class RemoteClipScorer:
+    """Drop-in замена ClipScorer — делегирует embed_text/embed_image_url
+    на удалённый Colab-сервер (colab_clip.ipynb).
+    Та же сигнатура методов, что у ClipScorer — workers.py не знает разницы.
+    """
+
+    def __init__(self, server_url: str, token: str = ""):
+        self.server_url = server_url.rstrip("/")
+        self.headers = {"Authorization": f"Bearer {token}"} if token else {}
+
+    def _post(self, endpoint: str, payload: dict) -> Optional[torch.Tensor]:
+        try:
+            resp = requests.post(
+                f"{self.server_url}{endpoint}",
+                json=payload,
+                headers=self.headers,
+                timeout=30,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            vec = torch.tensor(data["embedding"], dtype=torch.float32)
+            return vec / vec.norm()
+        except Exception as e:
+            print(f"    RemoteClipScorer {endpoint} error: {e}")
+            return None
+
+    def embed_text(self, text: str) -> Optional[torch.Tensor]:
+        return self._post("/embed_text", {"text": text})
+
+    def embed_image_url(self, url: str) -> Optional[torch.Tensor]:
+        return self._post("/embed_image", {"url": url})
+
+    def download_image_url(self, url: str, dest_path: str) -> bool:
+        """Делегируется локально — превью скачивает сам клиент, не сервер."""
+        try:
+            resp = requests.get(url, timeout=15)
+            resp.raise_for_status()
+            with open(dest_path, "wb") as f:
+                f.write(resp.content)
+            return True
+        except Exception as e:
+            print(f"    не удалось сохранить превью {url}: {e}")
+            return False
+
+    def score_candidate(self, candidate: Dict, text_embedding: torch.Tensor) -> Optional[Dict]:
+        """Идентичная логика ClipScorer.score_candidate — параллельный embed_image_url."""
+        similarities = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            futures = {
+                executor.submit(self.embed_image_url, pic_url): idx
+                for idx, pic_url in enumerate(candidate["pictures"])
+            }
+            for future in concurrent.futures.as_completed(futures):
+                idx = futures[future]
+                img_emb = future.result()
+                if img_emb is None:
+                    continue
+                sim = (img_emb @ text_embedding.T).item()
+                similarities.append((idx, sim))
+        if not similarities:
+            return None
+        best_idx, best_sim = max(similarities, key=lambda x: x[1])
+        sims_only = [s for _, s in similarities]
+        total_pictures = len(candidate["pictures"])
+        return {
+            **{k: v for k, v in candidate.items() if k != "pictures"},
+            "score": round(best_sim, 4),
+            "max_frame_score": round(max(sims_only), 4),
+            "frames_scored": len(sims_only),
+            "best_offset": best_idx,
+            "best_picture_url": candidate["pictures"][best_idx] if best_idx < total_pictures else None,
+        }
+
+
 # ---------- 4. Основной цикл: сцена -> лучший кандидат ----------
 
 def _score_pool(pool: List[Dict], clip_scorer: ClipScorer) -> Optional[Dict]:
