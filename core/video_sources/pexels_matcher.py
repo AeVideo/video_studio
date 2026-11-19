@@ -761,6 +761,7 @@ class RemoteClipScorer:
             **{k: v for k, v in candidate.items() if k != "pictures"},
             "score": round(best_sim, 4),
             "max_frame_score": round(max(sims_only), 4),
+            "min_frame_score": round(min(sims_only), 4),
             "frames_scored": len(sims_only),
             "best_offset": best_idx,
             "best_picture_url": candidate["pictures"][best_idx] if best_idx < total_pictures else None,
