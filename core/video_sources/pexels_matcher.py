@@ -691,6 +691,8 @@ class RemoteClipScorer:
     def __init__(self, server_url: str, token: str = ""):
         self.server_url = server_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self._ssl_failed = False      # True после первой SSL-ошибки
+        self._local_fallback: Optional["ClipScorer"] = None  # лениво создаётся
 
     def _post(self, endpoint: str, payload: dict) -> Optional[torch.Tensor]:
         try:
@@ -704,6 +706,11 @@ class RemoteClipScorer:
             data = resp.json()
             vec = torch.tensor(data["embedding"], dtype=torch.float32)
             return vec / vec.norm()
+        except requests.exceptions.SSLError as e:
+            if not self._ssl_failed:
+                print(f"    RemoteClipScorer SSL error — переключаемся на локальный CLIP: {e}")
+            self._ssl_failed = True
+            return None
         except Exception as e:
             print(f"    RemoteClipScorer {endpoint} error: {e}")
             return None
@@ -746,21 +753,46 @@ class RemoteClipScorer:
             print(f"    не удалось сохранить превью {url}: {e}")
             return False
 
+    def _get_local_fallback(self) -> "ClipScorer":
+        """Лениво создаёт локальный ClipScorer при первом обращении."""
+        if self._local_fallback is None:
+            print("    Инициализируем локальный ClipScorer как fallback...")
+            self._local_fallback = ClipScorer()
+        return self._local_fallback
+
     def score_candidate(self, candidate: Dict, text_embedding: torch.Tensor) -> Optional[Dict]:
-        """Идентичная логика ClipScorer.score_candidate — параллельный embed_image_url."""
+        """Параллельный скоринг через Colab; провалившиеся URL догоняет локальный CLIP."""
         similarities = []
+        failed: Dict[int, str] = {}  # idx -> url, которые remote не смог обработать
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
             futures = {
-                executor.submit(self.embed_image_url, pic_url): idx
+                executor.submit(self.embed_image_url, pic_url): (idx, pic_url)
                 for idx, pic_url in enumerate(candidate["pictures"])
             }
             for future in concurrent.futures.as_completed(futures):
-                idx = futures[future]
+                idx, pic_url = futures[future]
                 img_emb = future.result()
                 if img_emb is None:
+                    failed[idx] = pic_url
                     continue
                 sim = (img_emb @ text_embedding.T).item()
                 similarities.append((idx, sim))
+
+        # Догоняем провалившиеся URL локальным CLIP (в отдельном пуле)
+        if failed:
+            local = self._get_local_fallback()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+                fb_futures = {
+                    executor.submit(local.embed_image_url, url): idx
+                    for idx, url in failed.items()
+                }
+                for future in concurrent.futures.as_completed(fb_futures):
+                    idx = fb_futures[future]
+                    img_emb = future.result()
+                    if img_emb is None:
+                        continue
+                    sim = (img_emb @ text_embedding.T).item()
+                    similarities.append((idx, sim))
         if not similarities:
             return None
         best_idx, best_sim = max(similarities, key=lambda x: x[1])
