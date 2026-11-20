@@ -751,6 +751,7 @@ class MainWindow(QMainWindow):
 
         aspect_ratio = self.manifest.data["config"].get("aspect_ratio", "16:9")
         self.manifest.set_stage("video_matching", "running")
+        self.screen_matching.set_matching_running(True)
         worker = MatchWorker(shots_path, out_path, pexels_key, pixabay_key=pixabay_key,
                               aspect_ratio=aspect_ratio)
         worker.clip_server_url = self.screen_matching.get_clip_server_url()
@@ -761,6 +762,7 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _on_matching_done(self, success, result):
+        self.screen_matching.set_matching_running(False)
         if not success:
             self.screen_matching.set_error(result)
             self.manifest.set_stage("video_matching", "error", error=result)

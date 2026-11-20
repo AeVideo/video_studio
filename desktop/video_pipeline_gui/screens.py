@@ -1040,9 +1040,9 @@ class MatchingScreen(QWidget):
         self.results_list.setIconSize(QSize(96, 54))  # 16:9 миниатюра, читаемо, не раздувает список
         layout.addWidget(self.results_list)
 
-        start_btn = QPushButton("Начать подбор")
-        start_btn.clicked.connect(self.start_requested.emit)
-        layout.addWidget(start_btn)
+        self.start_btn = QPushButton("Начать подбор")
+        self.start_btn.clicked.connect(self._on_start_clicked)
+        layout.addWidget(self.start_btn)
 
         self.flow_btn = QPushButton("🎬  Flow / Veo 3.1 — генерация видео")
         self.flow_btn.setToolTip("Для шотов, не найденных в стоке или архиве")
@@ -1117,6 +1117,38 @@ class MatchingScreen(QWidget):
         short = first if len(first) <= 120 else first[:120] + "…"
         self.status_label.setText(f"Ошибка: {short}")
         self.continue_btn.setEnabled(False)
+
+    def _on_start_clicked(self):
+        import os, json
+        footage_path = None
+        parent = self.parent()
+        while parent and not hasattr(parent, "manifest"):
+            parent = parent.parent()
+        if parent and hasattr(parent, "manifest"):
+            footage_path = parent.manifest.path_for("shots_footage.json")
+        if footage_path and os.path.exists(footage_path):
+            try:
+                with open(footage_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                n = len(data.get("scenes", []))
+            except Exception:
+                n = 0
+            if n > 0:
+                reply = QMessageBox.warning(
+                    self, "Перезапустить подбор?",
+                    f"Уже подобрано {n} шотов.\n\n"
+                    "Перезапуск сотрёт все результаты безвозвратно.\n"
+                    "Продолжить?",
+                    QMessageBox.Yes | QMessageBox.Cancel,
+                    QMessageBox.Cancel,
+                )
+                if reply != QMessageBox.Yes:
+                    return
+        self.start_requested.emit()
+
+    def set_matching_running(self, running: bool):
+        self.start_btn.setEnabled(not running)
+        self.start_btn.setText("Подбор идёт…" if running else "Начать подбор")
 
     def _on_check_clip_server(self):
         url = self.clip_url_edit.text().strip()
