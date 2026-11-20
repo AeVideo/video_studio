@@ -309,9 +309,24 @@ class ScriptWorker(QThread):
             with open(script_path, "w", encoding="utf-8") as f:
                 json.dump(script, f, ensure_ascii=False, indent=2)
 
-            narration_path = os.path.join(self.out_dir, "narration_text.txt")
-            with open(narration_path, "w", encoding="utf-8") as f:
-                f.write("\n\n".join(s["text"] for s in script))
+            content_mode = getattr(self, "content_mode", "overview")
+
+            if content_mode == "visuals":
+                # Режим «только визуал» — narration_text.txt не трогаем:
+                # он уже существует (готовая озвучка). Копируем аудио в проект.
+                audio_src = getattr(self, "audio_path", "")
+                if audio_src and os.path.exists(audio_src):
+                    import shutil as _shutil
+                    ext = os.path.splitext(audio_src)[1]
+                    audio_dst = os.path.join(self.out_dir, f"narration{ext}")
+                    if not os.path.exists(audio_dst):
+                        _shutil.copy2(audio_src, audio_dst)
+            else:
+                # Обычные режимы — пишем narration_text.txt из сцен
+                narration_path = os.path.join(self.out_dir, "narration_text.txt")
+                with open(narration_path, "w", encoding="utf-8") as f:
+                    texts = [s["text"] for s in script if s.get("text", "").strip()]
+                    f.write("\n\n".join(texts))
 
             self.finished_ok.emit(True, script_path)
         except Exception as e:
@@ -457,8 +472,6 @@ class MatchWorker(QThread):
         self.pixabay_key = pixabay_key
         self.orientation = "portrait" if aspect_ratio == "9:16" else "landscape"
         self._cancelled = False
-        self.clip_server_url = ""
-        self.clip_server_token = ""
 
     def cancel(self):
         self._cancelled = True
@@ -487,6 +500,26 @@ class MatchWorker(QThread):
             thumbnails_dir = os.path.join(os.path.dirname(os.path.abspath(self.out_path)),
                                            pexels_matcher.THUMBNAILS_DIR_NAME)
 
+            # --- Resume: загружаем уже готовые сцены если файл существует ---
+            done_ids: set = set()
+            results = []
+            if os.path.exists(self.out_path):
+                try:
+                    with open(self.out_path, "r", encoding="utf-8") as f:
+                        saved = json.load(f)
+                    for s in saved.get("scenes", []):
+                        if s.get("footage"):
+                            results.append(s)
+                            done_ids.add(s["id"])
+                            used_ids.add(s["footage"]["pexels_id"])
+                    if done_ids:
+                        print(f"    Resume: пропускаем {len(done_ids)} уже обработанных сцен")
+                except Exception as e:
+                    print(f"    Resume: не удалось загрузить прогресс ({e}), начинаем заново")
+                    results = []
+                    done_ids = set()
+                    used_ids = set()
+
             archive_pool = []
             archive_dead_ids = set()
             if pexels_matcher.archive_org_search is not None:
@@ -496,8 +529,10 @@ class MatchWorker(QThread):
                 if theme_queries:
                     archive_pool = pexels_matcher.archive_org_search.find_theme_pool(theme_queries)
 
-            results = []
             for i, scene in enumerate(scenes, 1):
+                if scene["id"] in done_ids:
+                    self.progress.emit(i, len(scenes), scene["id"])
+                    continue
                 if self._cancelled:
                     self._save_partial(data, results)
                     self.finished_ok.emit(False, "Отменено пользователем")
@@ -535,8 +570,6 @@ class RegenerateShotWorker(QThread):
         self.pexels_key = pexels_key
         self.pixabay_key = pixabay_key
         self.orientation = "portrait" if aspect_ratio == "9:16" else "landscape"
-        self.clip_server_url = ""
-        self.clip_server_token = ""
 
     def run(self):
         try:
@@ -558,7 +591,7 @@ class RegenerateShotWorker(QThread):
             }
 
             deepseek_client = pexels_matcher.get_deepseek_client()
-            clip_scorer = pexels_matcher.RemoteClipScorer(self.clip_server_url, self.clip_server_token) if self.clip_server_url else pexels_matcher.ClipScorer()
+            clip_scorer = pexels_matcher.ClipScorer()
             thumbnails_dir = os.path.join(os.path.dirname(os.path.abspath(self.footage_path)),
                                            pexels_matcher.THUMBNAILS_DIR_NAME)
 
