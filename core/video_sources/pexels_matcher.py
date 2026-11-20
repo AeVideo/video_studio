@@ -712,7 +712,16 @@ class RemoteClipScorer:
         return self._post("/embed_text", {"text": text})
 
     def embed_image_url(self, url: str) -> Optional[torch.Tensor]:
-        return self._post("/embed_image", {"url": url})
+        """Скачиваем картинку локально — Colab не может достучаться до Pexels/Pixabay CDN."""
+        try:
+            import base64, requests as _req
+            img_resp = _req.get(url, timeout=15)
+            img_resp.raise_for_status()
+            b64 = base64.b64encode(img_resp.content).decode()
+            return self._post("/embed_image", {"base64": b64})
+        except Exception as e:
+            print(f"    embed_image_url error: {e}")
+            return None
 
     def embed_image_file(self, path: str):
         """Шлёт локальный кадр на сервер как base64."""
