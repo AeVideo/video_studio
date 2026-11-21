@@ -40,17 +40,39 @@ def expand_scene_to_shots(scene: Dict, visuals: List[str], provider: str = "pexe
     n = len(visuals)
     step = total / n
 
+    MAX_SHOT_DURATION = 4.0  # секунд — дольше монтаж выглядит тяжело
+
     shots = []
+    shot_idx = 1
     for i, visual_text in enumerate(visuals):
         shot_start = round(start + i * step, 2)
         shot_end = round(start + (i + 1) * step, 2)
-        shots.append({
-            "id": f"{scene['id']}_shot_{i+1:02d}",
-            "text": visual_text,
-            "start": shot_start,
-            "end": shot_end,
-            "provider": provider,  # задел на будущий роутер pexels/flow/hybrid
-        })
+        duration = shot_end - shot_start
+
+        if duration <= MAX_SHOT_DURATION:
+            shots.append({
+                "id": f"{scene['id']}_shot_{shot_idx:02d}",
+                "text": visual_text,
+                "start": shot_start,
+                "end": shot_end,
+                "provider": provider,
+            })
+            shot_idx += 1
+        else:
+            # Дробим длинный шот на куски по MAX_SHOT_DURATION с тем же visual
+            n_sub = max(2, int(round(duration / MAX_SHOT_DURATION)))
+            sub_step = duration / n_sub
+            for j in range(n_sub):
+                sub_start = round(shot_start + j * sub_step, 2)
+                sub_end = round(shot_start + (j + 1) * sub_step, 2)
+                shots.append({
+                    "id": f"{scene['id']}_shot_{shot_idx:02d}",
+                    "text": visual_text,
+                    "start": sub_start,
+                    "end": sub_end,
+                    "provider": provider,
+                })
+                shot_idx += 1
     return shots
 
 
