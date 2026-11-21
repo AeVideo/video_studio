@@ -25,20 +25,39 @@ from PyQt5.QtGui import QIcon, QPixmap
 
 # ---------- 1. Новый проект ----------
 
-# Все доступные content_mode — синхронизировано с book_to_script.py
+# Пять режимов контента — синхронизировано с book_to_script.py и source_loader.py
 CONTENT_MODES = [
-    ("documentary",        "Документальное расследование"),
-    ("trailer",            "Трейлер — короткий обзор всего дела"),
-    ("series_intro",       "Серия: начало — завязка"),
-    ("series_part",        "Серия: продолжение — интрига нарастает"),
-    ("series_finale",      "Серия: финал — дело раскрыто"),
-    ("series_finale_open", "Серия: финал — дело не раскрыто, теории"),
-    ("book_intro",         "Книга: первая часть"),
-    ("book_part",          "Книга: продолжение"),
-    ("book_finale",        "Книга: финал"),
-    ("historical",         "Историческое повествование"),
-    ("storytelling",       "Сторителлинг — художественный пересказ"),
+    ("overview",   "1. Обзор / Трейлер — всё дело целиком"),
+    ("part_one",   "2. Часть 1 — завязка, первая треть"),
+    ("part_two",   "3. Часть 2 — развитие, середина"),
+    ("part_three", "4. Часть 3 — развязка, финал"),
+    ("visuals",    "5. Только визуал — промты для готовой озвучки"),
 ]
+
+CONTENT_MODE_DESCRIPTIONS = {
+    "overview":   (
+        "Обзор всего материала: цепляющий хук, ключевые моменты, интрига.\n"
+        "Допускаются допущения. Финал: призыв подписаться, лайк, поделиться."
+    ),
+    "part_one":   (
+        "Первая треть: завязка, знакомство с героями, главная интрига.\n"
+        "Финал: анонс продолжения вопросами, призыв к действию."
+    ),
+    "part_two":   (
+        "Средняя треть: напряжение нарастает, завеса приоткрывается.\n"
+        "Финал: анонс развязки вопросами, призыв подписаться."
+    ),
+    "part_three": (
+        "Финальная треть: неожиданная развязка, итоги.\n"
+        "Если есть продолжение — создать интерес. Теории, подтекст.\n"
+        "Финал: резюме вопросами, призыв к действию."
+    ),
+    "visuals":    (
+        "DeepSeek анализирует текст и создаёт ТОЛЬКО промты визуального ряда.\n"
+        "Текст диктора не генерируется — режим для готовой озвучки.\n"
+        "Выберите готовый аудиофайл — длительность определится автоматически."
+    ),
+}
 
 # Варианты роли тома для выпадающего списка в VolumeRangeScreen
 NARRATIVE_ROLE_PRESETS = [
@@ -121,7 +140,8 @@ class NewProjectScreen(QWidget):
         self.language.addItems(["ru", "uk", "en", "de"])
         layout.addWidget(self.language)
 
-        layout.addWidget(QLabel("Длительность видео (минут):"))
+        self.duration_label = QLabel("Длительность видео (минут):")
+        layout.addWidget(self.duration_label)
         self.duration = QSpinBox()
         self.duration.setRange(1, 60)
         self.duration.setValue(20)
@@ -131,8 +151,35 @@ class NewProjectScreen(QWidget):
         self.content_mode = QComboBox()
         for key, label in CONTENT_MODES:
             self.content_mode.addItem(label, key)
-        self.content_mode.setCurrentIndex(0)  # documentary
+        self.content_mode.setCurrentIndex(0)
         layout.addWidget(self.content_mode)
+
+        # Описание выбранного режима
+        self.mode_desc = QLabel(CONTENT_MODE_DESCRIPTIONS.get("overview", ""))
+        self.mode_desc.setWordWrap(True)
+        self.mode_desc.setStyleSheet("color: #666; font-size: 11px; padding: 2px 4px;")
+        layout.addWidget(self.mode_desc)
+        self.content_mode.currentIndexChanged.connect(self._on_mode_changed)
+
+        # Блок аудио — только для режима visuals
+        self.audio_widget = QWidget()
+        audio_layout = QVBoxLayout(self.audio_widget)
+        audio_layout.setContentsMargins(0, 0, 0, 0)
+        audio_row = QHBoxLayout()
+        self.audio_path_edit = QLineEdit()
+        self.audio_path_edit.setPlaceholderText("Готовый аудиофайл (.wav / .mp3 / .ogg)")
+        self.audio_path_edit.setReadOnly(True)
+        self.audio_browse_btn = QPushButton("Обзор...")
+        self.audio_browse_btn.clicked.connect(self._browse_audio)
+        audio_row.addWidget(self.audio_path_edit)
+        audio_row.addWidget(self.audio_browse_btn)
+        audio_layout.addLayout(audio_row)
+        self.audio_duration_info = QLabel("Аудиофайл не выбран")
+        self.audio_duration_info.setStyleSheet("color: #666; font-size: 11px;")
+        audio_layout.addWidget(self.audio_duration_info)
+        self.audio_widget.setVisible(False)
+        layout.addWidget(self.audio_widget)
+        self._audio_duration_secs = 0
 
         layout.addWidget(QLabel("Соотношение сторон:"))
         self.aspect_ratio = QComboBox()
@@ -181,6 +228,59 @@ class NewProjectScreen(QWidget):
             "Выбрать дело из архива" if is_archive else "Создать проект и написать сценарий"
         )
 
+    def _on_mode_changed(self):
+        key = self.content_mode.currentData()
+        self.mode_desc.setText(CONTENT_MODE_DESCRIPTIONS.get(key, ""))
+        is_visuals = key == "visuals"
+        self.duration_label.setVisible(not is_visuals)
+        self.duration.setVisible(not is_visuals)
+        self.audio_widget.setVisible(is_visuals)
+        self.create_btn.setText(
+            "Создать проект и разбить на сцены" if is_visuals
+            else "Создать проект и написать сценарий"
+        )
+
+    def _browse_audio(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выберите аудиофайл", "",
+            "Аудио (*.wav *.mp3 *.ogg *.flac *.m4a);;Все файлы (*)"
+        )
+        if not path:
+            return
+        self.audio_path_edit.setText(path)
+        secs = self._get_audio_duration(path)
+        self._audio_duration_secs = secs
+        if secs > 0:
+            m, s = divmod(int(secs), 60)
+            self.audio_duration_info.setText(
+                f"✓ Длительность: {m} мин {s:02d} сек ({int(secs)} сек)"
+            )
+            self.audio_duration_info.setStyleSheet("color: green; font-size: 11px;")
+        else:
+            self.audio_duration_info.setText("⚠ Не удалось определить длительность")
+            self.audio_duration_info.setStyleSheet("color: orange; font-size: 11px;")
+
+    @staticmethod
+    def _get_audio_duration(path: str) -> float:
+        try:
+            from mutagen import File as MutagenFile
+            audio = MutagenFile(path)
+            if audio and audio.info:
+                return float(audio.info.length)
+        except Exception:
+            pass
+        try:
+            import subprocess, json as _json
+            result = subprocess.run(
+                ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", path],
+                capture_output=True, text=True, timeout=10
+            )
+            data = _json.loads(result.stdout)
+            return float(data["format"]["duration"])
+        except Exception:
+            pass
+        return 0.0
+
     def _browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "Выберите источник", "", "Текст и книги (*.txt *.fb2);;Текст (*.txt);;FB2 книга (*.fb2)")
         if path:
@@ -203,9 +303,18 @@ class NewProjectScreen(QWidget):
         fname = _os.path.basename(book_path)
         fsize_kb = _os.path.getsize(book_path) // 1024
         lang = self.language.currentText()
-        duration = self.duration.value()
         mode = self.content_mode.currentData()
         aspect = self.aspect_ratio.currentText()
+
+        if mode == "visuals":
+            if not self._audio_duration_secs:
+                QMessageBox.warning(self, "Нет аудиофайла",
+                                    "Выберите готовый аудиофайл чтобы определить длительность.")
+                return
+            import math
+            duration = math.ceil(self._audio_duration_secs / 60)
+        else:
+            duration = self.duration.value()
 
         msg = QMessageBox(self)
         msg.setWindowTitle("Подтвердите генерацию сценария")
@@ -226,12 +335,19 @@ class NewProjectScreen(QWidget):
         self.create_btn.setEnabled(False)
         self.create_btn.setText("Генерация... подождите")
 
+        self._pending_audio_path = self.audio_path_edit.text() if mode == "visuals" else ""
+        self._pending_duration_secs = self._audio_duration_secs if mode == "visuals" else 0
+
         self.create_requested.emit(book_path, lang, duration, mode, aspect)
 
     def unlock_create_btn(self):
         """Вызывается из main_window когда воркер завершился (успех или ошибка)."""
         self.create_btn.setEnabled(True)
-        self.create_btn.setText("Создать проект и написать сценарий")
+        is_visuals = self.content_mode.currentData() == "visuals"
+        self.create_btn.setText(
+            "Создать проект и разбить на сцены" if is_visuals
+            else "Создать проект и написать сценарий"
+        )
         self.resume_btn.setEnabled(True)
         self.script_progress.setVisible(False)
 
@@ -1015,11 +1131,16 @@ class MatchingScreen(QWidget):
         from PyQt5.QtWidgets import QGroupBox, QFormLayout
         clip_group = QGroupBox("CLIP сервер (Colab / удалённый)")
         clip_form = QFormLayout(clip_group)
-        self.clip_url_edit = QLineEdit()
+        self._qs_clip = QSettings("biblioteka", "video_studio")
+        self.clip_url_edit = QLineEdit(self._qs_clip.value("clip_server_url", ""))
         self.clip_url_edit.setPlaceholderText("https://xxxx.ngrok-free.app")
-        self.clip_token_edit = QLineEdit()
+        self.clip_url_edit.textChanged.connect(
+            lambda v: self._qs_clip.setValue("clip_server_url", v))
+        self.clip_token_edit = QLineEdit(self._qs_clip.value("clip_server_token", ""))
         self.clip_token_edit.setPlaceholderText("токен доступа")
         self.clip_token_edit.setEchoMode(QLineEdit.Password)
+        self.clip_token_edit.textChanged.connect(
+            lambda v: self._qs_clip.setValue("clip_server_token", v))
         clip_check_btn = QPushButton("Проверить")
         self.clip_server_label = QLabel("")
         clip_check_btn.clicked.connect(self._on_check_clip_server)
