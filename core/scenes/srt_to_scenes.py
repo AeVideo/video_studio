@@ -115,6 +115,22 @@ def align_scenes_to_words(scenes: List[Dict], words: List[Dict], review_threshol
     result: List[TimedScene] = []
     cursor = 0
 
+    # Режим visuals: все сцены без текста → равномерно делим аудио
+    visuals_only = all(not normalize(s.get("text", "")).split() for s in scenes)
+    if visuals_only and words:
+        total_dur = words[-1]["end"] - words[0]["start"]
+        step = total_dur / max(len(scenes), 1)
+        t0 = words[0]["start"]
+        for i, scene in enumerate(scenes):
+            start = round(t0 + i * step, 2)
+            end = round(t0 + (i + 1) * step, 2)
+            result.append(TimedScene(
+                id=scene["id"], text=scene.get("text", ""),
+                start=start, end=end,
+                match_ratio=1.0, status="ok",
+            ))
+        return result
+
     for scene in scenes:
         scene_tokens = normalize(scene["text"]).split()
         if not scene_tokens:
