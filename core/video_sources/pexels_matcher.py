@@ -781,6 +781,11 @@ class RemoteClipScorer:
         # Догоняем провалившиеся URL локальным CLIP (в отдельном пуле)
         if failed:
             local = self._get_local_fallback()
+            # Пересчитываем text_embedding локальной моделью — размерности могут отличаться
+            source_query = candidate.get("source_query", "")
+            local_text_emb = local.embed_text(source_query) if source_query else None
+            if local_text_emb is None:
+                local_text_emb = text_embedding  # fallback на исходный если не вышло
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
                 fb_futures = {
                     executor.submit(local.embed_image_url, url): idx
@@ -791,7 +796,10 @@ class RemoteClipScorer:
                     img_emb = future.result()
                     if img_emb is None:
                         continue
-                    sim = (img_emb @ text_embedding.T).item()
+                    try:
+                        sim = (img_emb @ local_text_emb.T).item()
+                    except RuntimeError:
+                        continue  # размерности всё равно не совпали — пропускаем
                     similarities.append((idx, sim))
         if not similarities:
             return None
