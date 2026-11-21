@@ -312,8 +312,11 @@ class ScriptWorker(QThread):
             content_mode = getattr(self, "content_mode", "overview")
 
             if content_mode == "visuals":
-                # Режим «только визуал» — narration_text.txt не трогаем:
-                # он уже существует (готовая озвучка). Копируем аудио в проект.
+                # Режим «только визуал» — исходный текст главы = эталон для субтитров
+                narration_path = os.path.join(self.out_dir, "narration_text.txt")
+                with open(narration_path, "w", encoding="utf-8") as f:
+                    f.write(book_text)
+                # Копируем готовое аудио в проект
                 audio_src = getattr(self, "audio_path", "")
                 if audio_src and os.path.exists(audio_src):
                     import shutil as _shutil
