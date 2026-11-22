@@ -1270,16 +1270,32 @@ class MatchingScreen(QWidget):
             except Exception:
                 n = 0
             if n > 0:
-                reply = QMessageBox.warning(
-                    self, "Перезапустить подбор?",
-                    f"Уже подобрано {n} шотов.\n\n"
-                    "Перезапуск сотрёт все результаты безвозвратно.\n"
-                    "Продолжить?",
-                    QMessageBox.Yes | QMessageBox.Cancel,
-                    QMessageBox.Cancel,
-                )
-                if reply != QMessageBox.Yes:
+                from PyQt5.QtWidgets import QDialog, QVBoxLayout, QLabel, QHBoxLayout
+                dlg = QDialog(self)
+                dlg.setWindowTitle("Подбор уже запущен")
+                vbox = QVBoxLayout(dlg)
+                vbox.addWidget(QLabel(f"Уже подобрано {n} шотов.\n\nЧто делаем?"))
+                hbox = QHBoxLayout()
+                btn_resume = QPushButton("▶  Продолжить с места")
+                btn_restart = QPushButton("🗑  Начать заново")
+                btn_cancel = QPushButton("Отмена")
+                hbox.addWidget(btn_resume)
+                hbox.addWidget(btn_restart)
+                hbox.addWidget(btn_cancel)
+                vbox.addLayout(hbox)
+                choice = ["cancel"]
+                btn_resume.clicked.connect(lambda: [choice.__setitem__(0, "resume"), dlg.accept()])
+                btn_restart.clicked.connect(lambda: [choice.__setitem__(0, "restart"), dlg.accept()])
+                btn_cancel.clicked.connect(dlg.reject)
+                dlg.exec_()
+                if choice[0] == "cancel":
                     return
+                if choice[0] == "restart":
+                    try:
+                        import os as _os
+                        _os.remove(footage_path)
+                    except Exception:
+                        pass
         self.start_requested.emit()
 
     def set_matching_running(self, running: bool):
