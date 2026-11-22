@@ -576,6 +576,8 @@ class MainWindow(QMainWindow):
         self.manifest.set_stage("script", "running")
 
         worker = ScriptWorker(book_path, duration_minutes, language, project_dir, content_mode=content_mode)
+        worker.audio_path = getattr(self.screen_new_project, "_pending_audio_path", "")
+        worker.duration_secs = getattr(self.screen_new_project, "_pending_duration_secs", 0)
         worker.log_line.connect(self.screen_new_project.update_script_status)
         worker.finished_ok.connect(self._on_script_done)
         self._worker = worker
@@ -756,6 +758,7 @@ class MainWindow(QMainWindow):
                               aspect_ratio=aspect_ratio)
         worker.clip_server_url = self.screen_matching.get_clip_server_url()
         worker.clip_server_token = self.screen_matching.get_clip_server_token()
+        worker.sources_enabled = self.screen_matching.get_sources_enabled()
         worker.progress.connect(self.screen_matching.set_progress)
         worker.finished_ok.connect(self._on_matching_done)
         self._worker = worker
@@ -781,6 +784,7 @@ class MainWindow(QMainWindow):
                                        aspect_ratio=aspect_ratio)
         worker.clip_server_url = self.screen_matching.get_clip_server_url()
         worker.clip_server_token = self.screen_matching.get_clip_server_token()
+        worker.sources_enabled = self.screen_matching.get_sources_enabled()
         worker.finished_ok.connect(self._on_shot_regenerated)
         self._worker = worker
         worker.start()

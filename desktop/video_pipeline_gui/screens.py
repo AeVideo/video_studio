@@ -1151,6 +1151,21 @@ class MatchingScreen(QWidget):
         layout.addWidget(clip_group)
         # ──────────────────────────────────────────────────────────
 
+        # Переключатели источников
+        from PyQt5.QtWidgets import QGroupBox, QHBoxLayout
+        sources_group = QGroupBox("Источники")
+        sources_layout = QHBoxLayout(sources_group)
+        self.src_pexels_cb = QCheckBox("Pexels")
+        self.src_pixabay_cb = QCheckBox("Pixabay")
+        self.src_archive_cb = QCheckBox("Archive.org")
+        self.src_pexels_cb.setChecked(True)
+        self.src_pixabay_cb.setChecked(True)
+        self.src_archive_cb.setChecked(True)
+        sources_layout.addWidget(self.src_pexels_cb)
+        sources_layout.addWidget(self.src_pixabay_cb)
+        sources_layout.addWidget(self.src_archive_cb)
+        layout.addWidget(sources_group)
+
         self.progress_bar = QProgressBar()
         layout.addWidget(self.progress_bar)
 
@@ -1296,6 +1311,13 @@ class MatchingScreen(QWidget):
 
     def get_clip_server_token(self) -> str:
         return self.clip_token_edit.text().strip()
+
+    def get_sources_enabled(self) -> dict:
+        return {
+            "pexels": self.src_pexels_cb.isChecked(),
+            "pixabay": self.src_pixabay_cb.isChecked(),
+            "archive": self.src_archive_cb.isChecked(),
+        }
 
     def _on_regenerate_clicked(self):
         row = self.results_list.currentRow()

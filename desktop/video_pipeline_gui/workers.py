@@ -523,9 +523,13 @@ class MatchWorker(QThread):
                     done_ids = set()
                     used_ids = set()
 
+            sources = getattr(self, "sources_enabled", {"pexels": True, "pixabay": True, "archive": True})
+            pexels_key = self.pexels_key if sources.get("pexels", True) else None
+            pixabay_key = self.pixabay_key if sources.get("pixabay", True) else None
+
             archive_pool = []
             archive_dead_ids = set()
-            if pexels_matcher.archive_org_search is not None:
+            if pexels_matcher.archive_org_search is not None and sources.get("archive", True):
                 archive_dead_ids = pexels_matcher.archive_org_search.load_dead_ids_cache()
                 story_summary = " ".join(s["text"] for s in scenes)[:2000]
                 theme_queries = pexels_matcher.generate_archive_theme_queries(story_summary, deepseek_client)
@@ -542,8 +546,8 @@ class MatchWorker(QThread):
                     return
                 self.progress.emit(i, len(scenes), scene["id"])
                 matched = pexels_matcher.match_scene(
-                    scene, deepseek_client, clip_scorer, self.pexels_key, used_ids,
-                    pixabay_key=self.pixabay_key, thumbnails_dir=thumbnails_dir,
+                    scene, deepseek_client, clip_scorer, pexels_key, used_ids,
+                    pixabay_key=pixabay_key, thumbnails_dir=thumbnails_dir,
                     orientation=self.orientation, archive_pool=archive_pool,
                     archive_dead_ids=archive_dead_ids,
                 )
