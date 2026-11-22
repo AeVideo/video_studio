@@ -691,7 +691,6 @@ class RemoteClipScorer:
     def __init__(self, server_url: str, token: str = ""):
         self.server_url = server_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}
-        self._ssl_failed = False      # True после первой SSL-ошибки
         self._local_fallback: Optional["ClipScorer"] = None  # лениво создаётся
 
     def _post(self, endpoint: str, payload: dict) -> Optional[torch.Tensor]:
@@ -706,10 +705,8 @@ class RemoteClipScorer:
             data = resp.json()
             vec = torch.tensor(data["embedding"], dtype=torch.float32)
             return vec / vec.norm()
-        except requests.exceptions.SSLError as e:
-            if not self._ssl_failed:
-                print(f"    RemoteClipScorer SSL error — переключаемся на локальный CLIP: {e}")
-            self._ssl_failed = True
+        except requests.exceptions.SSLError:
+            # SSL = временный сбой ngrok, пробуем снова на следующем вызове
             return None
         except Exception as e:
             print(f"    RemoteClipScorer {endpoint} error: {e}")
