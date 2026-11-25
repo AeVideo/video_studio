@@ -329,12 +329,12 @@ def search_pexels(query: str, api_key: str, per_page: int = CANDIDATES_PER_QUERY
     for _attempt in range(3):
         resp = requests.get(PEXELS_SEARCH_URL, headers=headers, params=params, timeout=20)
         if resp.status_code == 429:
-            time.sleep(5)
+            time.sleep(1)
             continue
         resp.raise_for_status()
         break
     else:
-        resp.raise_for_status()
+        return []
     data = resp.json()
 
     candidates = []
@@ -420,12 +420,12 @@ def search_pexels_photos(query: str, api_key: str, per_page: int = CANDIDATES_PE
     for _attempt in range(3):
         resp = requests.get(PEXELS_PHOTO_SEARCH_URL, headers=headers, params=params, timeout=20)
         if resp.status_code == 429:
-            time.sleep(5)
+            time.sleep(1)
             continue
         resp.raise_for_status()
         break
     else:
-        resp.raise_for_status()
+        return []
     data = resp.json()
 
     candidates = []
