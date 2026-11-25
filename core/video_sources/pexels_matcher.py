@@ -713,21 +713,8 @@ class RemoteClipScorer:
         return self._post("/embed_text", {"text": text})
 
     def embed_image_url(self, url: str) -> Optional[torch.Tensor]:
-        """Скачиваем картинку локально, ресайзим до 224x224 для CLIP и шлём base64."""
-        try:
-            import base64, requests as _req, io
-            from PIL import Image
-            img_resp = _req.get(url, timeout=15)
-            img_resp.raise_for_status()
-            img = Image.open(io.BytesIO(img_resp.content)).convert("RGB")
-            img = img.resize((224, 224), Image.LANCZOS)
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=85)
-            b64 = base64.b64encode(buf.getvalue()).decode()
-            return self._post("/embed_image", {"base64": b64})
-        except Exception as e:
-            print(f"    embed_image_url error: {e}")
-            return None
+        """Шлём URL напрямую на Colab — сервер скачивает сам."""
+        return self._post("/embed_image", {"url": url})
 
     def embed_image_file(self, path: str):
         """Шлёт локальный кадр на сервер как base64."""
