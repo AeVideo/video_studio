@@ -699,33 +699,12 @@ class RemoteClipScorer:
                 f"{self.server_url}{endpoint}",
                 json=payload,
                 headers=self.headers,
-                timeout=30,
+                timeout=10,
             )
             resp.raise_for_status()
             data = resp.json()
             vec = torch.tensor(data["embedding"], dtype=torch.float32)
             return vec / vec.norm()
-        except requests.exceptions.SSLError:
-            # SSL = временный сбой ngrok, пробуем до 5 раз с паузой 2с (итого до 10с)
-            import time
-            for attempt in range(5):
-                time.sleep(2)
-                try:
-                    resp = requests.post(
-                        f"{self.server_url}{endpoint}",
-                        json=payload,
-                        headers=self.headers,
-                        timeout=30,
-                    )
-                    resp.raise_for_status()
-                    data = resp.json()
-                    vec = torch.tensor(data["embedding"], dtype=torch.float32)
-                    return vec / vec.norm()
-                except requests.exceptions.SSLError:
-                    continue
-                except Exception:
-                    break
-            return None
         except Exception as e:
             print(f"    RemoteClipScorer {endpoint} error: {e}")
             return None
