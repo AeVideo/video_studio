@@ -860,19 +860,25 @@ def _score_pool(pool: List[Dict], clip_scorer: ClipScorer) -> Optional[Dict]:
                 # Если embed_text упал (например, нет модели), пропускаем кандидатов этого запроса
                 query_embeddings[q] = None
 
-    best_local = None
-    for c in pool:
+    def _score_one(c):
         if not c["pictures"]:
-            continue
+            return None
         text_embedding = query_embeddings.get(c["source_query"])
         if text_embedding is None:
-            continue
+            return None
         result = clip_scorer.score_candidate(c, text_embedding)
         if result is None:
-            continue
+            return None
         result["candidate"] = c
-        if best_local is None or result["score"] > best_local["score"]:
-            best_local = result
+        return result
+
+    best_local = None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        for result in executor.map(_score_one, pool):
+            if result is None:
+                continue
+            if best_local is None or result["score"] > best_local["score"]:
+                best_local = result
 
     return best_local
 
