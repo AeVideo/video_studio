@@ -475,6 +475,10 @@ class MatchWorker(QThread):
         self.pixabay_key = pixabay_key
         self.orientation = "portrait" if aspect_ratio == "9:16" else "landscape"
         self._cancelled = False
+        self.clip_server_url = ""
+        self.clip_server_token = ""
+        self.sd_server_url = ""
+        self.sd_server_token = ""
 
     def cancel(self):
         self._cancelled = True
@@ -551,6 +555,22 @@ class MatchWorker(QThread):
                     orientation=self.orientation, archive_pool=archive_pool,
                     archive_dead_ids=archive_dead_ids,
                 )
+                # SD fallback — если Pexels/archive не нашли ничего достойного
+                if (self.sd_server_url and
+                        matched.get("status") in ("low_confidence", "no_candidates", "scoring_failed")):
+                    from core.video_sources import sd_matcher
+                    visual = (scene.get("visuals") or [""])[0]
+                    prompt = visual or scene.get("text", "")[:120]
+                    duration = round(scene.get("end", 4.0) - scene.get("start", 0.0), 2) or 4.0
+                    sd_footage = sd_matcher.generate_sd_video(
+                        prompt=prompt,
+                        duration=duration,
+                        server_url=self.sd_server_url,
+                        server_token=self.sd_server_token,
+                    )
+                    if sd_footage:
+                        matched["footage"] = sd_footage
+                        matched["status"] = "sd_generated"
                 results.append(matched)
                 self._save_partial(data, results)
                 if pexels_matcher.archive_org_search is not None:
@@ -577,6 +597,10 @@ class RegenerateShotWorker(QThread):
         self.pexels_key = pexels_key
         self.pixabay_key = pixabay_key
         self.orientation = "portrait" if aspect_ratio == "9:16" else "landscape"
+        self.clip_server_url = ""
+        self.clip_server_token = ""
+        self.sd_server_url = ""
+        self.sd_server_token = ""
 
     def run(self):
         try:
