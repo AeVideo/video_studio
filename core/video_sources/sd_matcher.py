@@ -48,6 +48,9 @@ def generate_sd_video(
     Генерирует одно видео через SD сервер на Kaggle.
     Возвращает dict совместимый с footage или None при ошибке.
     """
+    # Обогащаем промпт для SD — Pexels-промпты слишком короткие для генерации
+    prompt = prompt + ", cinematic, photorealistic, dramatic lighting, early 20th century, film grain"
+
     url = server_url.rstrip("/")
     headers = {"Authorization": f"Bearer {server_token}"} if server_token else {}
 
