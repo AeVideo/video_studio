@@ -295,15 +295,30 @@ class ScriptWorker(QThread):
             with open(os.path.join(self.out_dir, "stories_backlog.json"), "w", encoding="utf-8") as f:
                 json.dump(backlog, f, ensure_ascii=False, indent=2)
 
-            self.log_line.emit(f"Пишу сценарий для: {first['title']}")
-            from core.script.calibration import get_calibrated_chars_per_minute
-            chars_per_minute = get_calibrated_chars_per_minute(book_to_script.CHARS_PER_MINUTE_DEFAULT)
-            script = book_to_script.write_script_for_story(
-                story=first, source_text=book_text, duration_minutes=self.duration_minutes,
-                language=self.language, client=client, content_mode=self.content_mode,
-                chars_per_minute=chars_per_minute,
-                narrative_role=combine_narrative_roles(book_to_script.extract_narrative_roles(book_text)),
-            )
+            if self.content_mode == "visuals":
+                # Режим только визуал: text диктора не нужен — отдельная функция
+                # чтобы системный промт не заставлял модель писать text.
+                # duration_seconds передаётся снаружи через атрибут (как audio_path).
+                duration_seconds = getattr(self, "duration_secs", None) or (self.duration_minutes * 60)
+                self.log_line.emit(
+                    f"Режим visuals — генерирую только визуальные промты "
+                    f"({duration_seconds} сек → ~{round(duration_seconds/25)} сцен)"
+                )
+                script = book_to_script.write_visuals_for_story(
+                    source_text=book_text,
+                    duration_seconds=duration_seconds,
+                    client=client,
+                )
+            else:
+                self.log_line.emit(f"Пишу сценарий для: {first['title']}")
+                from core.script.calibration import get_calibrated_chars_per_minute
+                chars_per_minute = get_calibrated_chars_per_minute(book_to_script.CHARS_PER_MINUTE_DEFAULT)
+                script = book_to_script.write_script_for_story(
+                    story=first, source_text=book_text, duration_minutes=self.duration_minutes,
+                    language=self.language, client=client, content_mode=self.content_mode,
+                    chars_per_minute=chars_per_minute,
+                    narrative_role=combine_narrative_roles(book_to_script.extract_narrative_roles(book_text)),
+                )
 
             script_path = os.path.join(self.out_dir, "script.json")
             with open(script_path, "w", encoding="utf-8") as f:
@@ -479,6 +494,8 @@ class MatchWorker(QThread):
         self.clip_server_token = ""
         self.sd_server_url = ""
         self.sd_server_token = ""
+        self.sd_width = 768
+        self.sd_height = 448
 
     def cancel(self):
         self._cancelled = True
@@ -567,6 +584,8 @@ class MatchWorker(QThread):
                         duration=duration,
                         server_url=self.sd_server_url,
                         server_token=self.sd_server_token,
+                        width=self.sd_width,
+                        height=self.sd_height,
                     )
                     if sd_footage:
                         matched["footage"] = sd_footage
@@ -601,6 +620,8 @@ class RegenerateShotWorker(QThread):
         self.clip_server_token = ""
         self.sd_server_url = ""
         self.sd_server_token = ""
+        self.sd_width = 768
+        self.sd_height = 448
 
     def run(self):
         try:

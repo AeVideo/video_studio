@@ -758,6 +758,11 @@ class MainWindow(QMainWindow):
                               aspect_ratio=aspect_ratio)
         worker.clip_server_url = self.screen_matching.get_clip_server_url()
         worker.clip_server_token = self.screen_matching.get_clip_server_token()
+        worker.sd_server_url = self.screen_matching.get_sd_server_url()
+        worker.sd_server_token = self.screen_matching.get_sd_server_token()
+        _sd_w, _sd_h = self.screen_matching.get_sd_aspect()
+        worker.sd_width = _sd_w
+        worker.sd_height = _sd_h
         worker.sources_enabled = self.screen_matching.get_sources_enabled()
         worker.progress.connect(self.screen_matching.set_progress)
         worker.finished_ok.connect(self._on_matching_done)
@@ -784,6 +789,11 @@ class MainWindow(QMainWindow):
                                        aspect_ratio=aspect_ratio)
         worker.clip_server_url = self.screen_matching.get_clip_server_url()
         worker.clip_server_token = self.screen_matching.get_clip_server_token()
+        worker.sd_server_url = self.screen_matching.get_sd_server_url()
+        worker.sd_server_token = self.screen_matching.get_sd_server_token()
+        _sd_w, _sd_h = self.screen_matching.get_sd_aspect()
+        worker.sd_width = _sd_w
+        worker.sd_height = _sd_h
         worker.sources_enabled = self.screen_matching.get_sources_enabled()
         worker.finished_ok.connect(self._on_shot_regenerated)
         self._worker = worker

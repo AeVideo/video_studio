@@ -1151,6 +1151,29 @@ class MatchingScreen(QWidget):
         layout.addWidget(clip_group)
         # ──────────────────────────────────────────────────────────
 
+        # ── SD Automatic1111 сервер (опционально) ─────────────────
+        sd_group = QGroupBox("SD Automatic1111 (Colab / удалённый)")
+        sd_form = QFormLayout(sd_group)
+        self._qs_sd = QSettings("biblioteka", "video_studio")
+        self.sd_url_edit = QLineEdit(self._qs_sd.value("sd_server_url", ""))
+        self.sd_url_edit.setPlaceholderText("https://xxxx.ngrok-free.app")
+        self.sd_url_edit.textChanged.connect(
+            lambda v: self._qs_sd.setValue("sd_server_url", v))
+        self.sd_token_edit = QLineEdit(self._qs_sd.value("sd_server_token", ""))
+        self.sd_token_edit.setPlaceholderText("токен доступа")
+        self.sd_token_edit.setEchoMode(QLineEdit.Password)
+        self.sd_token_edit.textChanged.connect(
+            lambda v: self._qs_sd.setValue("sd_server_token", v))
+        sd_check_btn = QPushButton("Проверить")
+        self.sd_server_label = QLabel("")
+        sd_check_btn.clicked.connect(self._on_check_sd_server)
+        sd_form.addRow("URL:", self.sd_url_edit)
+        sd_form.addRow("Токен:", self.sd_token_edit)
+        sd_form.addRow("", sd_check_btn)
+        sd_form.addRow("", self.sd_server_label)
+        layout.addWidget(sd_group)
+        # ──────────────────────────────────────────────────────────
+
         # Переключатели источников
         from PyQt5.QtWidgets import QGroupBox, QHBoxLayout
         sources_group = QGroupBox("Источники")
@@ -1327,6 +1350,44 @@ class MatchingScreen(QWidget):
 
     def get_clip_server_token(self) -> str:
         return self.clip_token_edit.text().strip()
+
+    def _on_check_sd_server(self):
+        url = self.sd_url_edit.text().strip()
+        token = self.sd_token_edit.text().strip()
+        if not url:
+            self.sd_server_label.setText("URL не задан.")
+            return
+        self.sd_server_label.setText("Проверяю…")
+        QApplication.processEvents()
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                url.rstrip("/") + "/",
+                headers={"Authorization": f"Bearer {token}"} if token else {},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                info = resp.read().decode()
+            self.sd_server_label.setText(f"✓ Сервер доступен: {info[:80]}")
+        except Exception as e:
+            self.sd_server_label.setText(f"✗ {e}")
+
+    def get_sd_server_url(self) -> str:
+        return self.sd_url_edit.text().strip()
+
+    def get_sd_server_token(self) -> str:
+        return self.sd_token_edit.text().strip()
+
+    def get_sd_aspect(self) -> tuple:
+        """Возвращает (width, height) под текущий aspect_ratio проекта."""
+        # Берём из manifest через parent chain — так же как делают другие методы
+        parent = self.parent()
+        while parent and not hasattr(parent, "manifest"):
+            parent = parent.parent()
+        if parent and hasattr(parent, "manifest"):
+            ar = parent.manifest.data.get("config", {}).get("aspect_ratio", "16:9")
+        else:
+            ar = "16:9"
+        return (448, 768) if ar == "9:16" else (768, 448)
 
     def get_sources_enabled(self) -> dict:
         return {
