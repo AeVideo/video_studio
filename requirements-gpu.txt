@@ -35,7 +35,7 @@ click==8.4.2
 cryptography==50.0.0
 distro==1.9.0
 editor==1.8.0
-elevenlabs==2.18.0
+
 fastapi==0.121.0
 filelock==3.29.0
 frozenlist==1.8.0
@@ -120,7 +120,6 @@ uvicorn==0.38.0
 wcwidth==0.8.2
 xmod==1.10.0
 yarl==1.24.5
-gradio==5.49.1
 mutagen
 
 # tools/audio_capture/ — захват системного звука (например, бесплатный

@@ -16,12 +16,10 @@ dynamic = ["dependencies"]
 # перечислены — это не код, а данные/ноутбуки, пакетами быть не должны.
 packages = [
     "core", "core.script", "core.scenes", "core.video_sources",
-    "core.narration", "core.assembly", "core.accounts", "core.providers",
-    "core.flow",
+    "core.assembly", "core.accounts",
     "asr",
     "scraping",
     "services",
-    "web",
     "config",
     "desktop", "desktop.video_pipeline_gui", "desktop.video_pipeline_gui.tabs",
     "desktop.whisper_gui", "desktop.whisper_gui.tabs",

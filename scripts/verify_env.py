@@ -52,7 +52,7 @@ def _import_ok(module_name, attr=None):
 check("Python", lambda: f"{sys.version.split()[0]} ({sys.executable})")
 
 for pkg in ["fastapi", "uvicorn", "pydantic", "requests", "PyQt5",
-            "gradio", "PIL", "numpy", "openai", "elevenlabs", "dotenv"]:
+            "PIL", "numpy", "openai", "dotenv"]:
     check(f"import {pkg}", _import_ok(pkg))
 
 for pkg in ["pdfplumber", "pdf2image", "pytesseract", "bs4", "geoip2"]:

@@ -25,9 +25,8 @@ from desktop.video_pipeline_gui.workers import (
     IndexLoadWorker, VolumeListWorker, CasePdfDownloadWorker, CaseOcrWorker,
     assess_source_quality, requested_pages_by_title,
     ScriptWorker, SubtitlesWorker, ShotExpansionWorker, MatchWorker, AssembleWorker,
-    RegenerateShotWorker, ElevenLabsWorker, ColabTtsWorker,
+    RegenerateShotWorker, ColabTtsWorker,
 )
-from desktop.video_pipeline_gui.tabs.flow_tab import FlowScreen
 
 from scraping.remote_ocr import RemoteOcr
 from config.paths import PROJECTS_ROOT  # см. config/paths.py — раньше был хардкод ~/projects/video-pipeline/gui_projects
@@ -75,17 +74,9 @@ class MainWindow(QMainWindow):
         self.screen_matching = MatchingScreen()
         self.screen_assembly = AssemblyScreen()
 
-        # Flow-экран — отдельный инструмент, не часть линейного визарда
-        flow_output_dir = os.path.join(
-            os.environ.get("VIDEO_STUDIO_HOME", os.path.expanduser("~/video_studio_home")),
-            "storage", "flow_output",
-        )
-        self.screen_flow = FlowScreen(output_dir=flow_output_dir)
-
         for w in [self.screen_new_project, self.screen_case_browser, self.screen_volume_selection,
                   self.screen_volume_range, self.screen_script, self.screen_narration, self.screen_subtitles,
-                  self.screen_matching, self.screen_assembly,
-                  self.screen_flow]:
+                  self.screen_matching, self.screen_assembly]:
             self.stack.addWidget(w)
 
         # Экран -> ключ вкладки в StageTabBar. Экраны до появления
@@ -94,8 +85,6 @@ class MainWindow(QMainWindow):
         # screen_subtitles (вычитка/транскрипция) сознательно отображается
         # на ту же вкладку «Озвучка», что и screen_narration — отдельной
         # вкладки под неё нет по просьбе свести всё к 4 вкладкам.
-        # screen_flow намеренно не привязан к вкладкам — это отдельный
-        # инструмент вне линейного визарда проекта.
         self._screen_to_stage_tab = {
             self.screen_script: "script",
             self.screen_narration: "narration",
@@ -107,8 +96,6 @@ class MainWindow(QMainWindow):
         self.screen_new_project.create_requested.connect(self._on_create_project)
         self.screen_new_project.browse_archive_requested.connect(self._on_browse_archive)
         self.screen_new_project.resume_requested.connect(self._resume_project)
-        # flow_requested перенесён на screen_matching (задача 0.3)
-        self.screen_matching.flow_requested.connect(self._on_flow_requested)
         self.screen_case_browser.case_selected.connect(self._on_case_selected)
         self.screen_case_browser.back_requested.connect(lambda: self._goto(self.screen_new_project))
         self.screen_volume_selection.download_requested.connect(self._on_volumes_selected)
@@ -117,7 +104,6 @@ class MainWindow(QMainWindow):
         self.screen_volume_range.back_requested.connect(lambda: self._goto(self.screen_volume_selection))
         self.screen_script.continue_requested.connect(self._goto_narration)
         self.screen_narration.audio_selected.connect(self._on_audio_selected)
-        self.screen_narration.auto_narration_requested.connect(self._on_auto_narration_requested)
         self.screen_narration.colab_tts_requested.connect(self._on_colab_tts_requested)
         self.screen_subtitles.start_requested.connect(self._on_start_subtitles)
         self.screen_subtitles.continue_requested.connect(self._on_continue_to_matching)
@@ -129,28 +115,6 @@ class MainWindow(QMainWindow):
 
         self._refresh_recent_projects()
         self._goto(self.screen_new_project)
-
-    # ---------- Flow ----------
-
-    def _on_flow_requested(self):
-        """Переход на экран Flow — передаём AccountManager если уже создан."""
-        # AccountManager для Flow создаётся лениво при первом открытии экрана
-        if not hasattr(self, "_flow_account_manager"):
-            from core.accounts.account_manager import AccountManager
-            flow_config = os.path.join(
-                os.environ.get("VIDEO_STUDIO_HOME", os.path.expanduser("~/video_studio_home")),
-                "flow_accounts.json",
-            )
-            self._flow_account_manager = AccountManager(
-                config_path=flow_config if os.path.exists(flow_config) else None
-            )
-            # Сохраняем путь к конфигу чтобы новые аккаунты сохранялись туда же
-            if not os.path.exists(flow_config):
-                os.makedirs(os.path.dirname(flow_config), exist_ok=True)
-                self._flow_account_manager.config_path = flow_config
-
-        self.screen_flow.set_account_manager(self._flow_account_manager)
-        self._goto(self.screen_flow)
 
     def _refresh_recent_projects(self):
         """Сканирует PROJECTS_ROOT на manifest.json — без этого при любом
@@ -643,24 +607,6 @@ class MainWindow(QMainWindow):
         self.manifest.data["source"]["audio_path"] = audio_path
         self.manifest.set_stage("narration", "done", output=audio_path)
         self._goto(self.screen_subtitles)
-
-    def _on_auto_narration_requested(self, voice_id: str):
-        narration_path = self.manifest.path_for("narration_text.txt")
-        out_path = self.manifest.path_for("narration.mp3")
-
-        worker = ElevenLabsWorker(narration_path, voice_id, out_path)
-        worker.log_line.connect(lambda line: self.screen_narration.status_label.setText(line))
-        worker.finished_ok.connect(self._on_auto_narration_done)
-        self._worker = worker
-        worker.start()
-
-    def _on_auto_narration_done(self, success, result):
-        if not success:
-            QMessageBox.critical(self, "Ошибка автоматической озвучки", result)
-            self.screen_narration.status_label.setText(f"Ошибка: {result}")
-            return
-        self.screen_narration.status_label.setText(f"Готово: {result}")
-        self._on_audio_selected(result)  # дальше — тот же путь, что и при ручной загрузке
 
     # ---------- Colab TTS ----------
 

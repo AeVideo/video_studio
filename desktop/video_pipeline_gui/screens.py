@@ -892,7 +892,6 @@ class ScriptScreen(QWidget):
 
 class NarrationScreen(QWidget):
     audio_selected = pyqtSignal(str)          # audio_path (ручной режим — файл уже готов)
-    auto_narration_requested = pyqtSignal(str)  # voice_id (ElevenLabs)
     colab_tts_requested = pyqtSignal(str, str)  # server_url, token
 
     def __init__(self, parent=None):
@@ -904,7 +903,6 @@ class NarrationScreen(QWidget):
         self.mode_switch = QComboBox()
         self.mode_switch.addItems([
             "Вручную (скопировать текст, начитать снаружи, загрузить файл)",
-            "Автоматически (ElevenLabs API)",
             "Colab TTS (VoxCPM2 / CosyVoice через туннель)",
         ])
         self.mode_switch.currentIndexChanged.connect(self._on_mode_changed)
@@ -932,17 +930,6 @@ class NarrationScreen(QWidget):
         row.addWidget(browse_btn)
         manual_layout.addLayout(row)
         layout.addWidget(self.manual_widget)
-
-        # --- автоматический режим ---
-        self.auto_widget = QWidget()
-        auto_layout = QVBoxLayout(self.auto_widget)
-        auto_layout.setContentsMargins(0, 0, 0, 0)
-        auto_layout.addWidget(QLabel("voice_id (в т.ч. вашего клонированного голоса):"))
-        self.voice_id_edit = QLineEdit()
-        self.voice_id_edit.setPlaceholderText("voice_id из ElevenLabs")
-        auto_layout.addWidget(self.voice_id_edit)
-        layout.addWidget(self.auto_widget)
-        self.auto_widget.setVisible(False)
 
         # --- Colab TTS режим ---
         self.colab_widget = QWidget()
@@ -983,8 +970,7 @@ class NarrationScreen(QWidget):
 
     def _on_mode_changed(self, index):
         self.manual_widget.setVisible(index == 0)
-        self.auto_widget.setVisible(index == 1)
-        self.colab_widget.setVisible(index == 2)
+        self.colab_widget.setVisible(index == 1)
 
     def load_narration_text(self, path: str):
         with open(path, "r", encoding="utf-8") as f:
@@ -1020,15 +1006,6 @@ class NarrationScreen(QWidget):
 
     def _on_continue(self):
         if self.mode_switch.currentIndex() == 1:
-            voice_id = self.voice_id_edit.text().strip()
-            if not voice_id:
-                QMessageBox.warning(self, "Укажите voice_id", "Без voice_id автоматическая озвучка невозможна.")
-                return
-            self.status_label.setText("Запускаю озвучку через ElevenLabs API...")
-            self.auto_narration_requested.emit(voice_id)
-            return
-
-        if self.mode_switch.currentIndex() == 2:
             url = self.colab_url_edit.text().strip()
             token = self.colab_token_edit.text().strip()
             if not url:
@@ -1112,7 +1089,6 @@ class MatchingScreen(QWidget):
     start_requested = pyqtSignal()
     continue_requested = pyqtSignal()
     regenerate_requested = pyqtSignal(str)  # shot_id выбранной строки
-    flow_requested = pyqtSignal()           # открыть Flow/Veo (перенесён из NewProjectScreen)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1202,11 +1178,6 @@ class MatchingScreen(QWidget):
         self.start_btn = QPushButton("Начать подбор")
         self.start_btn.clicked.connect(self._on_start_clicked)
         layout.addWidget(self.start_btn)
-
-        self.flow_btn = QPushButton("🎬  Flow / Veo 3.1 — генерация видео")
-        self.flow_btn.setToolTip("Для шотов, не найденных в стоке или архиве")
-        self.flow_btn.clicked.connect(self.flow_requested.emit)
-        layout.addWidget(self.flow_btn)
 
         regen_btn = QPushButton("Перегенерировать выбранный шот")
         regen_btn.clicked.connect(self._on_regenerate_clicked)

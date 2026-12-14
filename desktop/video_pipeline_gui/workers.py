@@ -684,32 +684,6 @@ class RegenerateShotWorker(QThread):
             self.finished_ok.emit(False, f"Ошибка перегенерации: {e}")
 
 
-class ElevenLabsWorker(QThread):
-    """Автоматическая озвучка через ElevenLabs API вместо ручной загрузки файла."""
-    log_line = pyqtSignal(str)
-    finished_ok = pyqtSignal(bool, str)  # success, путь к .mp3 или сообщение об ошибке
-
-    def __init__(self, text_path, voice_id, out_path, parent=None):
-        super().__init__(parent)
-        self.text_path = text_path
-        self.voice_id = voice_id
-        self.out_path = out_path
-
-    def run(self):
-        try:
-            from core.narration import elevenlabs_tts
-            with open(self.text_path, "r", encoding="utf-8") as f:
-                text = f.read()
-
-            self.log_line.emit("Озвучиваю через ElevenLabs API...")
-            elevenlabs_tts.generate_narration(text, self.voice_id, self.out_path)
-            self.finished_ok.emit(True, self.out_path)
-        except Exception as e:
-            self.finished_ok.emit(False, f"Ошибка озвучки через API: {e}")
-
-
-
-
 class ColabTtsWorker(QThread):
     """Озвучка через удалённый Colab-сервер + FastAPI.
 
