@@ -1,0 +1,73 @@
+
+--- 2026-10-10T15:19:21.741448 ---
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/app.py", line 50, in <module>
+    main()
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/app.py", line 44, in main
+    window = MainWindow()
+             ^^^^^^^^^^^^
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/main_window.py", line 110, in __init__
+    self.screen_new_project.flow_requested.connect(self._on_flow_requested)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'NewProjectScreen' object has no attribute 'flow_requested'
+
+
+--- 2026-10-10T15:30:25.993780 ---
+Traceback (most recent call last):
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/main_window.py", line 147, in _on_flow_requested
+    os.makedirs(os.path.dirname(flow_config), exist_ok=True)
+  File "<frozen os>", line 225, in makedirs
+FileNotFoundError: [Errno 2] No such file or directory: ''
+
+
+--- 2026-10-17T08:57:28.641455 ---
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/app.py", line 50, in <module>
+    main()
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/app.py", line 44, in main
+    window = MainWindow()
+             ^^^^^^^^^^^^
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/main_window.py", line 68, in __init__
+    self.screen_new_project = NewProjectScreen()
+                              ^^^^^^^^^^^^^^^^^^
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/screens.py", line 147, in __init__
+    self.flow_btn.clicked.connect(self.flow_requested.emit)
+                                  ^^^^^^^^^^^^^^^^^^^
+AttributeError: 'NewProjectScreen' object has no attribute 'flow_requested'
+
+
+--- 2026-10-17T10:04:51.550750 ---
+Traceback (most recent call last):
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/status_bar.py", line 57, in refresh
+    def refresh(self):
+    
+KeyboardInterrupt
+
+
+--- 2026-10-21T11:17:12.204306 ---
+Traceback (most recent call last):
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/screens.py", line 664, in _on_save_script
+    narration_path = Path(self._script_path).parent / 'narration_text.txt'
+                     ^^^^
+NameError: name 'Path' is not defined
+
+
+--- 2026-10-21T11:18:51.549817 ---
+Traceback (most recent call last):
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/status_bar.py", line 57, in refresh
+    def refresh(self):
+    
+KeyboardInterrupt
+
+
+--- 2026-10-25T11:36:04.418043 ---
+Traceback (most recent call last):
+  File "/home/oasis/video_studio-experiment/desktop/video_pipeline_gui/main_window.py", line 149, in _on_flow_requested
+    os.makedirs(os.path.dirname(flow_config), exist_ok=True)
+  File "<frozen os>", line 225, in makedirs
+FileNotFoundError: [Errno 2] No such file or directory: ''
+

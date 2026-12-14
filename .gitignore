@@ -46,3 +46,9 @@ output/
 flow_accounts.json
 *.mp4
 *.srt
+
+# patch_phase0
+user_data/
+.ocr_cache/
+secrets*
+*.token

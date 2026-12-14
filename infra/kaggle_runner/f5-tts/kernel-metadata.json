@@ -1,0 +1,21 @@
+{
+  "id": "oasisapplications/f5-tts",
+  "id_no": 152030628,
+  "title": "F5-TTS",
+  "code_file": "f5-tts.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "keywords": [],
+  "dataset_sources": [
+    "oasisapplications/oasis-ssh-key"
+  ],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": [],
+  "docker_image": "",
+  "machine_shape": "None"
+}

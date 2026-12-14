@@ -556,26 +556,7 @@ CONTENT_MODE_BLOCKS_MAIN = {
    «Итак, что мы знаем точно? ... А что остаётся загадкой?»
    Призыв: лайк, подписка, комментарий — своя версия событий.""",
 
-    "visuals": """РЕЖИМ: только визуальные промты — для готовой озвучки.
-Текст диктора НЕ НУЖЕН. Твоя задача — проанализировать предоставленный материал
-и создать ТОЛЬКО описания визуального ряда для каждой смысловой сцены.
-
-ПРАВИЛА:
-- Поле "text" в каждой сцене оставляй ПУСТЫМ: "text": "".
-- Поле "visuals" — подробное описание на английском для подбора стокового видео.
-- Описывай конкретно: эпоха, обстановка, стиль, освещение, действие, настроение.
-  Плохо: "a man walking"
-  Хорошо: "1960s man in dark suit walking through rainy New York street at night,
-  noir atmosphere, low angle shot, wet pavement reflections"
-- Всегда учитывай описываемое время и место из текста — реализм важен.
-
-КОЛИЧЕСТВО СЦЕН — это критически важно:
-- Одна сцена = 20-30 секунд видеоряда. Не больше, не меньше.
-- Длительность аудио указана в пользовательском сообщении — используй её.
-- Формула: целевое_кол-во_сцен = длительность_в_секундах / 25
-- Пример: 28 минут = 1680 сек → 1680 / 25 = 67 сцен (минимум 60, максимум 75)
-- ЗАПРЕЩЕНО делать меньше 50 сцен для материала длиннее 20 минут.
-- Каждая сцена — один конкретный визуальный момент, не обобщение главы.""",
+    # "visuals" убран — используй write_visuals_for_story() напрямую.
 }
 
 SCRIPT_SYSTEM_PROMPTS = {
@@ -619,6 +600,67 @@ def _verify_narration_length(script: List[Dict], target_chars: int, context_labe
         )
 
 
+
+# ---------- 2б. Только визуальные промты (режим visuals) ----------
+
+VISUALS_ONLY_SYSTEM_PROMPT = """Ты составляешь визуальные описания для документального видео.
+На входе — готовый текст с временны́ми метками и длительностью. Твоя задача — ТОЛЬКО
+описания визуального ряда. Текст диктора уже готов, не нужен.
+
+ПРАВИЛА:
+- Верни JSON-массив: [{{"id": "scene_001", "text": "", "visuals": ["...", "...", "...", "..."]}}]
+- Поле "text" ВСЕГДА пустая строка "". Не пиши туда ничего.
+- Поле "visuals" — 4 описания на английском для поиска стокового видео.
+- Каждое описание конкретно: эпоха, место, освещение, действие, настроение, стиль съёмки.
+  Плохо: "a man walking"
+  Хорошо: "man in dark coat stepping onto metro escalator, looking up, cinematic, low angle"
+- "visuals" ВСЕГДА на английском, независимо от языка исходника.
+- Количество сцен = длительность_секунд / 25. Используй точное число из сообщения.
+- Верни СТРОГО JSON без markdown, пояснений и преамбул."""
+
+
+def write_visuals_for_story(
+    source_text: str,
+    duration_seconds: int,
+    client: OpenAI,
+    model: str = DEEPSEEK_MODEL_DEFAULT,
+) -> List[Dict]:
+    """Генерирует только визуальные промты для готовой озвучки.
+    Поле text в каждой сцене всегда пустое.
+    Вызывается вместо write_script_for_story при content_mode='visuals'.
+    """
+    target_scenes = max(4, round(duration_seconds / 25))
+    minutes, secs = divmod(int(duration_seconds), 60)
+
+    user_content = (
+        f"Длительность аудио: {minutes} мин {secs:02d} сек ({duration_seconds} сек).\n"
+        f"Целевое количество сцен: {target_scenes} (формула: {duration_seconds} / 25).\n\n"
+        f"=== ИСХОДНЫЙ МАТЕРИАЛ ===\n"
+        f"{source_text}\n"
+        f"=== КОНЕЦ МАТЕРИАЛА ===\n\n"
+        f"Верни ровно {target_scenes} сцен. Поле \"text\" каждой сцены — пустая строка. "
+        f"Поле \"visuals\" — 4 описания на английском."
+    )
+
+    max_tokens = max(4000, target_scenes * 120)
+
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": VISUALS_ONLY_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        temperature=0.4,
+        max_tokens=max_tokens,
+        extra_body={"thinking": {"type": "disabled"}},
+    )
+    scenes = _parse_json_response(response, context_label="write_visuals_for_story")
+    # Гарантируем что text пустой — на случай если модель всё равно что-то написала
+    for scene in scenes:
+        scene["text"] = ""
+    return scenes
+
+
 def write_script_for_story(
     story: Dict,
     source_text: str,
@@ -634,6 +676,13 @@ def write_script_for_story(
     # создать атмосферу, закончить на интриге первой серии"
     narrative_role: Optional[str] = None,
 ) -> List[Dict]:
+    # Режим visuals использует отдельную функцию — здесь он недопустим
+    if content_mode == "visuals":
+        raise ValueError(
+            "Для content_mode='visuals' используй write_visuals_for_story(), "
+            "а не write_script_for_story(). "
+            "Иначе шаблон системного промта заставит модель писать текст диктора."
+        )
     if content_mode not in SCRIPT_SYSTEM_PROMPTS:
         raise ValueError(
             f"Неизвестный content_mode: {content_mode!r}. "

@@ -548,6 +548,12 @@ class MatchWorker(QThread):
             pexels_key = self.pexels_key if sources.get("pexels", True) else None
             pixabay_key = self.pixabay_key if sources.get("pixabay", True) else None
 
+            # Сбрасываем KB-движение в начале новой сессии подбора —
+            # чтобы инверсия zoom не тянулась из предыдущего запуска.
+            if self.sd_server_url:
+                from core.video_sources import sd_matcher as _sd_matcher
+                _sd_matcher.reset_kb_state()
+
             archive_pool = []
             archive_dead_ids = set()
             if pexels_matcher.archive_org_search is not None and sources.get("archive", True):
@@ -588,6 +594,20 @@ class MatchWorker(QThread):
                         height=self.sd_height,
                     )
                     if sd_footage:
+                        # Скачиваем сразу пока туннель жив
+                        import tempfile
+                        sd_local_path = os.path.join(
+                            os.path.dirname(os.path.abspath(self.out_path)),
+                            "sd_clips",
+                            f"{sd_footage['video_id']}.mp4"
+                        )
+                        os.makedirs(os.path.dirname(sd_local_path), exist_ok=True)
+                        ok = sd_matcher.download_sd_video(
+                            sd_footage["video_link"], sd_local_path, self.sd_server_token
+                        )
+                        if ok:
+                            sd_footage["video_link"] = sd_local_path
+                            sd_footage["local"] = True
                         matched["footage"] = sd_footage
                         matched["status"] = "sd_generated"
                 results.append(matched)
@@ -926,7 +946,11 @@ class AssembleWorker(QThread):
                 padded = round(duration + assemble_video.CROSSFADE_SEC, 2)
 
                 if footage:
-                    assemble_video.download_clip(footage["video_link"], raw_path)
+                    if footage.get("local") and os.path.exists(footage["video_link"]):
+                        import shutil
+                        shutil.copy2(footage["video_link"], raw_path)
+                    else:
+                        assemble_video.download_clip(footage["video_link"], raw_path)
                     assemble_video.normalize_clip(
                         raw_path, norm_path, padded,
                         offset=footage.get("best_offset", 0.0),

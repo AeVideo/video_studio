@@ -6,13 +6,13 @@ sd_matcher.py
 или no_candidates — вместо Pixabay.
 
 API сервера:
-  POST /generate  {prompt, duration, fps, seed, steps, strength, zoom, force_mode}
-  GET  /download/{video_id} -> mp4
+  POST /generate  {prompt, duration, fps, width, height, mode, kb_move, prev_move}
+  GET  /download/{shot_id} -> mp4
 
 Результат совместим со структурой footage в shots_footage.json:
   source: "sd_generated"
   video_link: http://...
-  duration, score, mode (static|dynamic)
+  duration, score, mode (static|dynamic), kb_move
 """
 
 import os
@@ -21,11 +21,18 @@ from typing import Optional
 
 
 SD_DEFAULT_FPS      = 24
-SD_DEFAULT_STEPS    = 12
-SD_DEFAULT_STRENGTH = 0.35
-SD_DEFAULT_ZOOM     = 1.001
 SD_TIMEOUT_GENERATE = 900   # 15 минут — динамические сцены могут долго генерить
 SD_TIMEOUT_DOWNLOAD = 120
+
+# Глобальное состояние: последнее KB-движение для инверсии следующего шота.
+# Сохраняется между вызовами generate_sd_video внутри одной сессии подбора.
+_last_kb_move: str = ""
+
+
+def reset_kb_state():
+    """Сбросить состояние KB-движения в начале новой сессии подбора."""
+    global _last_kb_move
+    _last_kb_move = ""
 
 
 def generate_sd_video(
@@ -35,37 +42,29 @@ def generate_sd_video(
     server_token: str = "",
     force_mode: Optional[str] = None,   # 'static' | 'dynamic' | None (авто)
     fps: int = SD_DEFAULT_FPS,
-    steps: int = SD_DEFAULT_STEPS,
-    strength: float = SD_DEFAULT_STRENGTH,
-    zoom: float = SD_DEFAULT_ZOOM,
-    seed: int = 42,
-    negative_prompt: str = (
-        "ugly, blurry, deformed, low quality, disfigured, bad anatomy, "
-        "extra limbs, fused fingers, cartoon, anime, watermark, text"
-    ),
+    width: int = 768,
+    height: int = 448,
 ) -> Optional[dict]:
     """
     Генерирует одно видео через SD сервер на Kaggle.
+    Автоматически передаёт prev_move для инверсии Ken Burns между шотами.
     Возвращает dict совместимый с footage или None при ошибке.
     """
-    # Обогащаем промпт для SD — Pexels-промпты слишком короткие для генерации
-    prompt = prompt + ", cinematic, photorealistic, dramatic lighting, early 20th century, film grain"
+    global _last_kb_move
 
     url = server_url.rstrip("/")
     headers = {"Authorization": f"Bearer {server_token}"} if server_token else {}
 
     payload = {
-        "prompt": prompt,
-        "negative_prompt": negative_prompt,
-        "duration": duration,
-        "fps": fps,
-        "steps": steps,
-        "strength": strength,
-        "zoom": zoom,
-        "seed": seed,
+        "prompt":    prompt,
+        "duration":  duration,
+        "width":     width,
+        "height":    height,
+        "fps":       fps,
+        "mode":      force_mode or "auto",
+        "kb_move":   "auto",          # сервер выберет с учётом prev_move
+        "prev_move": _last_kb_move,   # движение предыдущего шота
     }
-    if force_mode:
-        payload["force_mode"] = force_mode
 
     try:
         resp = requests.post(
@@ -80,18 +79,22 @@ def generate_sd_video(
         print(f"    SD генерация ошибка: {e}")
         return None
 
-    video_id = result.get("video_id")
-    if not video_id:
-        print(f"    SD: нет video_id в ответе: {result}")
+    shot_id = result.get("shot_id")
+    if not shot_id:
+        print(f"    SD: нет shot_id в ответе: {result}")
         return None
+
+    # Запоминаем KB-движение этого шота — следующий вызов получит его как prev_move
+    _last_kb_move = result.get("kb_move", "")
 
     return {
         "source":       "sd_generated",
-        "video_link":   f"{url}/download/{video_id}",
-        "video_id":     video_id,
+        "video_link":   f"{url}/download/{shot_id}",
+        "video_id":     shot_id,          # совместимость с download_sd_video
         "duration":     result.get("duration", duration),
-        "score":        0.5,       # условный score — видео сгенерировано под промпт
+        "score":        0.5,
         "mode":         result.get("mode", "dynamic"),
+        "kb_move":      result.get("kb_move", ""),
         "size_mb":      result.get("size_mb", 0),
         "best_offset":  0.0,
         "source_query": prompt[:80],
@@ -102,7 +105,10 @@ def download_sd_video(video_link: str, out_path: str, token: str = "") -> bool:
     """Скачивает готовое видео с SD сервера на диск."""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
-        resp = requests.get(video_link, headers=headers, timeout=SD_TIMEOUT_DOWNLOAD, stream=True)
+        resp = requests.get(
+            video_link, headers=headers,
+            timeout=SD_TIMEOUT_DOWNLOAD, stream=True
+        )
         resp.raise_for_status()
         with open(out_path, "wb") as f:
             for chunk in resp.iter_content(chunk_size=8192):
