@@ -11,22 +11,14 @@
 #   pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu121
 #   pip install -r requirements-gpu.txt
 #   pip install -e .
-#
-# camoufox/playwright оставлены в списке для полноты пакета, но на Colab
-# их использование (scraping/) НЕ рекомендуется на этом этапе — см.
-# COLAB_MIGRATION_PLAN.md, раздел 2.4.
-
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.3
 aiosignal==1.4.0
 annotated-types==0.8.0
 anyio==4.14.2
-apify_fingerprint_datapoints==0.15.0
 attrs==26.1.0
 beautifulsoup4==4.15.0
 blessed==1.48.0
-browserforge==1.2.4
-camoufox==0.5.5
 certifi>=2026.10.19
 cffi==2.1.1
 chardet==5.2.0
@@ -35,13 +27,11 @@ click==8.4.2
 cryptography==50.0.0
 distro==1.9.0
 editor==1.8.0
-
 fastapi==0.121.0
 filelock==3.29.0
 frozenlist==1.8.0
 fsspec==2026.4.0
 ftfy==6.3.1
-geoip2==5.3.0
 greenlet==3.5.5
 h11==0.16.0
 hf-xet==1.6.0
@@ -60,7 +50,7 @@ llvmlite==0.48.0
 lxml==6.1.2
 markdown-it-py==4.2.0
 MarkupSafe==3.0.3
-maxminddb==3.1.1
+
 mdurl==0.1.2
 more-itertools==11.1.0
 mpmath==1.3.0
@@ -73,24 +63,24 @@ openai==3.0.0
 openai-whisper==20250625
 orjson==3.12.0
 packaging==26.3
-pdf2image==1.17.0
-pdfminer.six==20251230  # версия, которую жёстко требует pdfplumber==0.11.9
-pdfplumber==0.11.9  # 0.11.10 требует Pillow>=12.2.0 (конфликт с gradio<12.0); 0.11.9 -> Pillow>=9.1
-pillow==11.3.0  # прижато ниже 12.0 — конфликт с gradio (pillow<12.0) и совместимо с pdfplumber>=9.1
+
+
+pillow==11.3.0
+
 platformdirs==4.11.3
-playwright==1.60.0
+
 propcache==0.5.2
 pycparser==3.0
 pydantic==2.11.10  # прижато <2.12 — конфликт с gradio (pydantic<2.12)
 pydantic_core==2.33.2  # версия, которую жёстко требует pydantic==2.11.10
 pyee==13.0.1
 Pygments==2.21.0
-pypdfium2==5.13.0
+
 PyQt5==5.15.11
 PyQt5-Qt5==5.15.19
 PyQt5_sip==12.19.0
 PySocks==1.7.1
-pytesseract==0.3.13
+
 python-dotenv==1.2.2
 PyYAML==6.0.3
 readchar==4.2.2

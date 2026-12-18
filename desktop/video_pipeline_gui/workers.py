@@ -23,8 +23,20 @@ from core.scenes import srt_to_scenes
 from core.scenes import scenes_to_shots
 from core.video_sources import pexels_matcher
 from core.assembly import assemble_video
-from scraping import fbi_vault_index
-from scraping import fbi_vault_scraper
+try:
+    from scraping import fbi_vault_index
+    from scraping import fbi_vault_scraper
+except ImportError as _fbi_import_error:
+    # FBI Vault выводится из эксплуатации (нет camoufox на этой машине).
+    # Заглушки не дают упасть при старте GUI; при реальном вызове этих
+    # воркеров будет понятная ошибка вместо ImportError на импорте модуля.
+    class _FbiVaultStub:
+        def __getattr__(self, name):
+            raise RuntimeError(
+                f"FBI Vault отключён на этой машине (camoufox не установлен): {name}"
+            ) from _fbi_import_error
+    fbi_vault_index = _FbiVaultStub()
+    fbi_vault_scraper = _FbiVaultStub()
 from services.service_manager import ensure_running as ensure_subtitle_service
 
 SUBTITLE_SERVICE_URL = "http://127.0.0.1:8800"
