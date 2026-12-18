@@ -18,17 +18,14 @@ from asr import bridge as oasis_studio_bridge
 from desktop.video_pipeline_gui.status_bar import StatusBar
 from desktop.video_pipeline_gui.stage_tabs import StageTabBar
 from desktop.video_pipeline_gui.screens import (
-    NewProjectScreen, CaseBrowserScreen, VolumeSelectionScreen, VolumeRangeScreen, ScriptScreen, NarrationScreen,
+    NewProjectScreen, ScriptScreen, NarrationScreen,
     SubtitlesScreen, MatchingScreen, AssemblyScreen,
 )
 from desktop.video_pipeline_gui.workers import (
-    IndexLoadWorker, VolumeListWorker, CasePdfDownloadWorker, CaseOcrWorker,
-    assess_source_quality, requested_pages_by_title,
     ScriptWorker, SubtitlesWorker, ShotExpansionWorker, MatchWorker, AssembleWorker,
     RegenerateShotWorker, ColabTtsWorker,
 )
 
-from scraping.remote_ocr import RemoteOcr
 from config.paths import PROJECTS_ROOT  # см. config/paths.py — раньше был хардкод ~/projects/video-pipeline/gui_projects
 
 
@@ -65,17 +62,14 @@ class MainWindow(QMainWindow):
         self.status_bar_widget.refresh()
 
         self.screen_new_project = NewProjectScreen()
-        self.screen_case_browser = CaseBrowserScreen()
-        self.screen_volume_selection = VolumeSelectionScreen()
-        self.screen_volume_range = VolumeRangeScreen()
         self.screen_script = ScriptScreen()
         self.screen_narration = NarrationScreen()
         self.screen_subtitles = SubtitlesScreen()
         self.screen_matching = MatchingScreen()
         self.screen_assembly = AssemblyScreen()
 
-        for w in [self.screen_new_project, self.screen_case_browser, self.screen_volume_selection,
-                  self.screen_volume_range, self.screen_script, self.screen_narration, self.screen_subtitles,
+        for w in [self.screen_new_project,
+                  self.screen_narration, self.screen_subtitles,
                   self.screen_matching, self.screen_assembly]:
             self.stack.addWidget(w)
 
@@ -94,14 +88,7 @@ class MainWindow(QMainWindow):
         }
 
         self.screen_new_project.create_requested.connect(self._on_create_project)
-        self.screen_new_project.browse_archive_requested.connect(self._on_browse_archive)
         self.screen_new_project.resume_requested.connect(self._resume_project)
-        self.screen_case_browser.case_selected.connect(self._on_case_selected)
-        self.screen_case_browser.back_requested.connect(lambda: self._goto(self.screen_new_project))
-        self.screen_volume_selection.download_requested.connect(self._on_volumes_selected)
-        self.screen_volume_selection.back_requested.connect(lambda: self._goto(self.screen_case_browser))
-        self.screen_volume_range.ocr_requested.connect(self._on_ranges_confirmed)
-        self.screen_volume_range.back_requested.connect(lambda: self._goto(self.screen_volume_selection))
         self.screen_script.continue_requested.connect(self._goto_narration)
         self.screen_narration.audio_selected.connect(self._on_audio_selected)
         self.screen_narration.colab_tts_requested.connect(self._on_colab_tts_requested)
@@ -223,28 +210,14 @@ class MainWindow(QMainWindow):
                 if reply != QMessageBox.Yes:
                     return
 
-            if source.get("type") == "fbi_archive":
-                combined_path = self.manifest.path_for("combined_source.txt")
-                if not os.path.exists(combined_path):
-                    self._pending_case_url = source["case_url"]
-                    self._pending_project_dir = project_dir
-                    self.screen_volume_selection.set_loading()
-                    self._goto(self.screen_volume_selection)
-                    worker = VolumeListWorker(source["case_url"])
-                    worker.finished_ok.connect(self._on_volumes_listed)
-                    self._worker = worker
-                    worker.start()
-                    return
-                book_path = combined_path
-            else:
-                book_path = source.get("path")
-                if not book_path or not os.path.exists(book_path):
-                    QMessageBox.critical(
-                        self, "Файл источника не найден",
-                        f"Не могу найти файл:\n{book_path}\n\n"
-                        "Проверьте что файл не был перемещён или удалён."
-                    )
-                    return
+            book_path = source.get("path")
+            if not book_path or not os.path.exists(book_path):
+                QMessageBox.critical(
+                    self, "Файл источника не найден",
+                    f"Не могу найти файл:\n{book_path}\n\n"
+                    "Проверьте что файл не был перемещён или удалён."
+                )
+                return
 
             self.manifest.set_stage("script", "running")
             worker = ScriptWorker(
@@ -346,145 +319,6 @@ class MainWindow(QMainWindow):
             self._enter_assembly_screen()
 
     # ---------- 1 -> 2: новый проект -> сценарий ----------
-
-    # ---------- 1 -> 1б: новый проект (архив) -> браузер дел ----------
-
-    def _on_browse_archive(self, language, duration_minutes, content_mode, aspect_ratio):
-        self._pending_language = language
-        self._pending_duration = duration_minutes
-        self._pending_content_mode = content_mode
-        self._pending_aspect_ratio = aspect_ratio
-        self._goto(self.screen_case_browser)
-
-        worker = IndexLoadWorker()
-        worker.finished_ok.connect(self._on_index_loaded)
-        self._worker = worker
-        worker.start()
-
-    def _on_index_loaded(self, success, result):
-        if not success:
-            self.screen_case_browser.set_error(result)
-            return
-        self.screen_case_browser.set_index(result)
-
-    def _on_case_selected(self, case_title, case_url):
-        project_id = case_title.lower().replace(" ", "-")[:50]
-        project_dir = os.path.join(PROJECTS_ROOT, project_id)
-        os.makedirs(project_dir, exist_ok=True)
-
-        self._visited_stage_tabs = set()
-        self.manifest = ProjectManifest.create(
-            project_dir,
-            source={"type": "fbi_archive", "case_title": case_title, "case_url": case_url},
-            config={"language": self._pending_language, "duration_minutes": self._pending_duration,
-                    "content_mode": self._pending_content_mode, "aspect_ratio": self._pending_aspect_ratio},
-        )
-        self._pending_case_url = case_url
-        self._pending_project_dir = project_dir
-
-        self.screen_volume_selection.set_loading()
-        self._goto(self.screen_volume_selection)
-
-        worker = VolumeListWorker(case_url)
-        worker.finished_ok.connect(self._on_volumes_listed)
-        self._worker = worker
-        worker.start()
-
-    def _on_volumes_listed(self, success, result):
-        if not success:
-            self.screen_volume_selection.set_error(result)
-            return
-        self.screen_volume_selection.set_volumes(result)
-
-    def _on_volumes_selected(self, selected_indices, *_ignored):
-        """Шаг 1: только скачиваем PDF выбранных томов и считаем страницы (OCR ещё НЕ запускаем)."""
-        # Защита от повторного входа на уровне логики (не только UI) — если
-        # предыдущий воркер ещё не завершился, новый не запускаем.
-        # Именно рассинхрон "кнопка кликабельна, пока воркер уже работает"
-        # приводил к нескольким параллельным скрейпам одного дела, писавшим
-        # в один и тот же combined_source.txt (см. screens.py::_on_download_clicked).
-        if getattr(self, "_worker", None) is not None and self._worker.isRunning():
-            return
-
-        worker = CasePdfDownloadWorker(
-            self._pending_case_url, self._pending_project_dir,
-            selected_indices=selected_indices,
-        )
-        worker.finished_ok.connect(self._on_pdfs_downloaded)
-        self._worker = worker
-        worker.start()
-
-    def _on_pdfs_downloaded(self, success, result):
-        # Кнопку выбора томов возвращаем в рабочее состояние в любом случае —
-        # иначе после "Назад" с экрана диапазонов она остаётся серой.
-        self.screen_volume_selection.download_btn.setEnabled(True)
-        if not success:
-            self.screen_volume_selection.status_label.setText("Ошибка скачивания — можно попробовать ещё раз.")
-            QMessageBox.critical(self, "Ошибка скачивания PDF", result)
-            return
-        if not result["pdf_paths"]:
-            self.screen_volume_selection.status_label.setText("Ни один PDF не скачался — можно попробовать ещё раз.")
-            QMessageBox.warning(self, "Нет PDF", "Не удалось скачать ни одного тома.")
-            return
-        self.screen_volume_selection.status_label.setText("PDF скачаны.")
-        self.screen_volume_range.set_volumes(result["pdf_paths"], result["page_counts"])
-        self._goto(self.screen_volume_range)
-
-    def _on_ranges_confirmed(self, pdf_paths, page_ranges_per_pdf, narrative_role_per_pdf):
-        """Шаг 2: диапазоны страниц и роли выбраны -> запускаем OCR."""
-        if getattr(self, "_worker", None) is not None and self._worker.isRunning():
-            return
-        self._pending_page_ranges = page_ranges_per_pdf
-        url, token = self.screen_volume_range.get_ocr_server()
-        remote = RemoteOcr(url, token) if url else None   # пусто -> локальный tesseract
-        worker = CaseOcrWorker(
-            pdf_paths, self._pending_project_dir,
-            page_ranges_per_pdf=page_ranges_per_pdf,
-            narrative_role_per_pdf=narrative_role_per_pdf,
-            remote_ocr=remote,
-        )
-        worker.finished_ok.connect(self._on_case_scraped)
-        self._worker = worker
-        worker.start()
-
-    def _return_to_range_screen(self, status_text):
-        self.screen_volume_range.start_btn.setEnabled(True)
-        self.screen_volume_range.status_label.setText(status_text)
-        self._goto(self.screen_volume_range)
-
-    def _on_case_scraped(self, success, result):
-        if not success:
-            self._return_to_range_screen("Ошибка OCR — поправьте диапазоны и повторите.")
-            QMessageBox.critical(self, "Ошибка OCR / сборки дела", result)
-            return
-
-        # Автопроверка качества ПЕРЕД отправкой в DeepSeek: много маркеров
-        # "[[пропуск: страница N нечитаема]]" = модель начнёт выдумывать связки
-        # между уцелевшими обрывками.
-        try:
-            q = assess_source_quality(result, requested_pages_by_title(getattr(self, "_pending_page_ranges", None)))
-        except Exception as e:
-            QMessageBox.warning(self, "Проверка источника", f"Не удалось проверить качество источника: {e}")
-            q = None
-
-        if q is not None and not q["ok"]:
-            self.screen_volume_range.set_quality_warning(q["reason"])
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Warning)
-            box.setWindowTitle("Низкое качество источника")
-            box.setText(f"combined_source.txt: {q['reason']}.")
-            box.setInformativeText(
-                "DeepSeek может выдумать недостающие связки между уцелевшими фрагментами.\n"
-                "Вернуться к выбору страниц или всё равно писать сценарий?")
-            back_btn = box.addButton("Вернуться к выбору страниц", QMessageBox.AcceptRole)
-            go_btn = box.addButton("Всё равно продолжить", QMessageBox.DestructiveRole)
-            box.setDefaultButton(back_btn)
-            box.exec_()
-            if box.clickedButton() is not go_btn:
-                self._return_to_range_screen("Источник низкого качества — выберите другие страницы.")
-                return
-
-        self._start_script(result)
 
     def _start_script(self, source_path):
         self.manifest.set_stage("script", "running")
