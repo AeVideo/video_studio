@@ -238,12 +238,13 @@ class ShotExpansionWorker(QThread):
     """SRT + script.json -> сцены с реальными таймингами -> развёрнутые шоты."""
     finished_ok = pyqtSignal(bool, str)
 
-    def __init__(self, script_path, srt_path, audio_path, out_dir, parent=None):
+    def __init__(self, script_path, srt_path, audio_path, out_dir, visual_mode="stock", parent=None):
         super().__init__(parent)
         self.script_path = script_path
         self.srt_path = srt_path
         self.audio_path = audio_path
         self.out_dir = out_dir
+        self.visual_mode = visual_mode
 
     def run(self):
         try:

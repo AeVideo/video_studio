@@ -68,7 +68,7 @@ class MainWindow(QMainWindow):
         self.screen_matching = MatchingScreen()
         self.screen_assembly = AssemblyScreen()
 
-        for w in [self.screen_new_project,
+        for w in [self.screen_new_project, self.screen_script,
                   self.screen_narration, self.screen_subtitles,
                   self.screen_matching, self.screen_assembly]:
             self.stack.addWidget(w)
@@ -509,7 +509,8 @@ class MainWindow(QMainWindow):
         audio_path = self.manifest.data["source"].get("audio_path")
 
         self.manifest.set_stage("shot_expansion", "running")
-        worker = ShotExpansionWorker(script_path, srt_path, audio_path, self.manifest.project_dir)
+        worker = ShotExpansionWorker(script_path, srt_path, audio_path, self.manifest.project_dir,
+                                      visual_mode=self.manifest.data["config"].get("visual_mode", "stock"))
         worker.finished_ok.connect(self._on_shots_ready)
         self._worker = worker
         worker.start()
