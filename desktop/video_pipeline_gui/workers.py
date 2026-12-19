@@ -354,6 +354,15 @@ class MatchWorker(QThread):
             if self.sd_server_url:
                 from core.video_sources import sd_matcher as _sd_matcher
                 _sd_matcher.reset_kb_state()
+                # Автозапуск SD-сервера — только если адрес локальный (127.0.0.1/
+                # localhost). Удалённый адрес (Colab/Oracle-туннель) поднимать
+                # отсюда нельзя и не нужно — за него отвечает другая машина.
+                _sd_host = self.sd_server_url.lower()
+                if "127.0.0.1" in _sd_host or "localhost" in _sd_host:
+                    from services.sd_service_manager import ensure_running as _ensure_sd_service
+                    if not _ensure_sd_service():
+                        print("    SD-сервер не поднялся — генерация будет пропущена, "
+                              "подбор пойдёт через Pexels/archive.")
 
             archive_pool = []
             archive_dead_ids = set()

@@ -110,3 +110,11 @@ def subtitle_service_log_path() -> str:
 def subtitle_service_pid_path() -> str:
     """Раньше — service_manager.py::SUBTITLE_SERVICE_PID_FILE"""
     return os.path.join(LOGS_DIR, "subtitle_service.pid")
+
+
+def sd_service_log_path() -> str:
+    return os.path.join(LOGS_DIR, "sd_service.log")
+
+
+def sd_service_pid_path() -> str:
+    return os.path.join(LOGS_DIR, "sd_service.pid")
