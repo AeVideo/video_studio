@@ -57,9 +57,7 @@ NEGATIVE_PROMPT = (
     "deformed, ugly, disfigured, out of frame, cropped, jpeg artifacts"
 )
 
-KB_ZOOM_BASE = 1.0025
-KB_ZOOM_AMP = 0.002
-KB_ZOOM_PERIOD = 30
+KB_ZOOM_MAX = 3.0   # масштаб к концу статичного шота — "проваливание" в деталь, без колебаний
 KB_PAN_FRAC = 0.15
 
 # ── Загрузка модели ──────────────────────────────────────────────
@@ -112,9 +110,14 @@ def apply_kb_frame(img, frame_idx, total, move):
     H, W = img.shape[:2]
     t = frame_idx / max(total - 1, 1)
     if move in ('zoom_in', 'zoom_out'):
-        direction = 1 if move == 'zoom_in' else -1
-        zoom_pf = KB_ZOOM_BASE + KB_ZOOM_AMP * math.sin(1.25 * math.pi * frame_idx / KB_ZOOM_PERIOD)
-        scale = max(0.6, min(zoom_pf ** (frame_idx * direction), 1.8))
+        # Монотонный зум с ease-in-out (smoothstep) — БЕЗ синусоидальной модуляции,
+        # которая создавала заметное дрожание/пульсацию кадра (была перенесена
+        # из Deforum-экспериментов, см. deforum_settings_vd.txt).
+        eased = t * t * (3 - 2 * t)
+        if move == 'zoom_in':
+            scale = 1.0 + (KB_ZOOM_MAX - 1.0) * eased
+        else:
+            scale = KB_ZOOM_MAX - (KB_ZOOM_MAX - 1.0) * eased
         nW, nH = max(int(W / scale), 32), max(int(H / scale), 32)
         x1, y1 = (W - nW) // 2, (H - nH) // 2
         return cv2.resize(img[y1:y1+nH, x1:x1+nW], (W, H), interpolation=cv2.INTER_LANCZOS4)

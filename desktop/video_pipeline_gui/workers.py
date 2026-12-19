@@ -373,6 +373,44 @@ class MatchWorker(QThread):
                     self.finished_ok.emit(False, "Отменено пользователем")
                     return
                 self.progress.emit(i, len(scenes), scene["id"])
+
+                # ---- generate-путь: шот размечен как source="generate" (visual_mode
+                # проекта), минуем Pexels/archive полностью, идём сразу на SD-сервер
+                # с заранее известным render ("static"/"dynamic") от DeepSeek — не auto. ----
+                if scene.get("source") == "generate" and self.sd_server_url:
+                    from core.video_sources import sd_matcher
+                    duration = round(scene.get("end", 4.0) - scene.get("start", 0.0), 2) or 4.0
+                    sd_footage = sd_matcher.generate_sd_video(
+                        prompt=scene.get("text", ""),
+                        duration=duration,
+                        server_url=self.sd_server_url,
+                        server_token=self.sd_server_token,
+                        force_mode=scene.get("render"),
+                        width=self.sd_width,
+                        height=self.sd_height,
+                    )
+                    matched = dict(scene)
+                    if sd_footage:
+                        sd_local_path = os.path.join(
+                            os.path.dirname(os.path.abspath(self.out_path)),
+                            "sd_clips",
+                            f"{sd_footage['video_id']}.mp4"
+                        )
+                        os.makedirs(os.path.dirname(sd_local_path), exist_ok=True)
+                        ok = sd_matcher.download_sd_video(
+                            sd_footage["video_link"], sd_local_path, self.sd_server_token
+                        )
+                        if ok:
+                            sd_footage["video_link"] = sd_local_path
+                            sd_footage["local"] = True
+                        matched["footage"] = sd_footage
+                        matched["status"] = "sd_generated"
+                    else:
+                        matched["status"] = "sd_failed"
+                    results.append(matched)
+                    self._save_partial(data, results)
+                    continue
+
                 matched = pexels_matcher.match_scene(
                     scene, deepseek_client, clip_scorer, pexels_key, used_ids,
                     pixabay_key=pixabay_key, thumbnails_dir=thumbnails_dir,
@@ -380,11 +418,11 @@ class MatchWorker(QThread):
                     archive_dead_ids=archive_dead_ids,
                 )
                 # SD fallback — если Pexels/archive не нашли ничего достойного
+                # (нет заранее заданного render — сервер классифицирует сам, mode='auto')
                 if (self.sd_server_url and
                         matched.get("status") in ("low_confidence", "no_candidates", "scoring_failed")):
                     from core.video_sources import sd_matcher
-                    visual = (scene.get("visuals") or [""])[0]
-                    prompt = visual or scene.get("text", "")[:120]
+                    prompt = scene.get("text", "")[:120]
                     duration = round(scene.get("end", 4.0) - scene.get("start", 0.0), 2) or 4.0
                     sd_footage = sd_matcher.generate_sd_video(
                         prompt=prompt,
@@ -395,8 +433,6 @@ class MatchWorker(QThread):
                         height=self.sd_height,
                     )
                     if sd_footage:
-                        # Скачиваем сразу пока туннель жив
-                        import tempfile
                         sd_local_path = os.path.join(
                             os.path.dirname(os.path.abspath(self.out_path)),
                             "sd_clips",
