@@ -61,7 +61,7 @@ CONTENT_MODE_DESCRIPTIONS = {
 
 
 class NewProjectScreen(QWidget):
-    create_requested = pyqtSignal(str, str, int, str, str)      # book_path, language, duration_minutes, content_mode, aspect_ratio
+    create_requested = pyqtSignal(str, str, int, str, str, str)  # book_path, language, duration_minutes, content_mode, aspect_ratio, visual_mode
     resume_requested = pyqtSignal(str)                          # project_dir
     # flow_requested перенесён в MatchingScreen (задача 0.3)
 
@@ -122,6 +122,12 @@ class NewProjectScreen(QWidget):
         self.mode_desc.setStyleSheet("color: #666; font-size: 11px; padding: 2px 4px;")
         layout.addWidget(self.mode_desc)
         self.content_mode.currentIndexChanged.connect(self._on_mode_changed)
+
+        layout.addWidget(QLabel("Визуальный ряд:"))
+        self.visual_mode = QComboBox()
+        self.visual_mode.addItem("Подбор из стока (CLIP)", "stock")
+        self.visual_mode.addItem("Генерация (SD/Deforum)", "generate")
+        layout.addWidget(self.visual_mode)
 
         # Блок аудио — только для режима visuals
         self.audio_widget = QWidget()
@@ -287,7 +293,7 @@ class NewProjectScreen(QWidget):
         self._pending_audio_path = self.audio_path_edit.text() if mode == "visuals" else ""
         self._pending_duration_secs = self._audio_duration_secs if mode == "visuals" else 0
 
-        self.create_requested.emit(book_path, lang, duration, mode, aspect)
+        self.create_requested.emit(book_path, lang, duration, mode, aspect, self.visual_mode.currentData())
 
     def unlock_create_btn(self):
         """Вызывается из main_window когда воркер завершился (успех или ошибка)."""

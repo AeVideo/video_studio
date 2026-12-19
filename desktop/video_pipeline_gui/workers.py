@@ -50,6 +50,7 @@ class ScriptWorker(QThread):
 
     def __init__(self, book_path, duration_minutes, language, out_dir,
                  content_mode="documentary",
+                 visual_mode="stock",
                  strategy=None,        # None = авто по content_mode
                  chapter_index=None,   # для strategy='chapters'
                  parent=None):
@@ -59,6 +60,7 @@ class ScriptWorker(QThread):
         self.language = language
         self.out_dir = out_dir
         self.content_mode = content_mode
+        self.visual_mode = visual_mode
         self.strategy = strategy
         self.chapter_index = chapter_index
 
@@ -105,6 +107,7 @@ class ScriptWorker(QThread):
                     source_text=book_text,
                     duration_seconds=duration_seconds,
                     client=client,
+                    visual_mode=self.visual_mode,
                 )
             else:
                 self.log_line.emit(f"Пишу сценарий для: {first['title']}")
@@ -113,6 +116,7 @@ class ScriptWorker(QThread):
                 script = book_to_script.write_script_for_story(
                     story=first, source_text=book_text, duration_minutes=self.duration_minutes,
                     language=self.language, client=client, content_mode=self.content_mode,
+                    visual_mode=self.visual_mode,
                     chars_per_minute=chars_per_minute,
                     narrative_role=combine_narrative_roles(book_to_script.extract_narrative_roles(book_text)),
                 )
@@ -262,7 +266,7 @@ class ShotExpansionWorker(QThread):
                 if scene.get("status") == "missing" or scene.get("start") is None:
                     continue
                 visuals = visuals_by_id.get(scene["id"], [])
-                all_shots.extend(scenes_to_shots.expand_scene_to_shots(scene, visuals))
+                all_shots.extend(scenes_to_shots.expand_scene_to_shots(scene, visuals, visual_mode=self.visual_mode))
 
             shots_path = os.path.join(self.out_dir, "shots_timed.json")
             with open(shots_path, "w", encoding="utf-8") as f:

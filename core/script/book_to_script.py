@@ -624,6 +624,7 @@ def write_visuals_for_story(
     duration_seconds: int,
     client: OpenAI,
     model: str = DEEPSEEK_MODEL_DEFAULT,
+    visual_mode: str = "stock",
 ) -> List[Dict]:
     """Генерирует только визуальные промты для готовой озвучки.
     Поле text в каждой сцене всегда пустое.
@@ -639,7 +640,8 @@ def write_visuals_for_story(
         f"{source_text}\n"
         f"=== КОНЕЦ МАТЕРИАЛА ===\n\n"
         f"Верни ровно {target_scenes} сцен. Поле \"text\" каждой сцены — пустая строка. "
-        f"Поле \"visuals\" — 4 описания на английском."
+        f"Поле \"visuals\" — 4 описания на английском.\n\n"
+        f"{_VISUAL_MODE_GENERATE_BLOCK if visual_mode == 'generate' else ''}"
     )
 
     max_tokens = max(4000, target_scenes * 120)
@@ -661,6 +663,17 @@ def write_visuals_for_story(
     return scenes
 
 
+_VISUAL_MODE_GENERATE_BLOCK = (
+    "РЕЖИМ ВИЗУАЛА: генерация (не подбор из стока). Каждый элемент поля \"visuals\" "
+    "ОБЯЗАН начинаться с тега, слитно с квадратными скобками, затем пробел и само "
+    "описание на английском:\n"
+    "\"[STATIC] <описание>\" — статичный кадр: портрет, деталь документа, пейзаж "
+    "без движения в кадре.\n"
+    "\"[DYNAMIC] <описание>\" — кадр с действием: идёт, поворачивается, открывает "
+    "дверь, конкретный жест.\n\n"
+)
+
+
 def write_script_for_story(
     story: Dict,
     source_text: str,
@@ -670,6 +683,7 @@ def write_script_for_story(
     chars_per_minute: int = CHARS_PER_MINUTE_DEFAULT,
     model: str = DEEPSEEK_MODEL_DEFAULT,
     content_mode: str = "documentary",
+    visual_mode: str = "stock",
     # Роль тома в нарративе — задаётся GUI на экране выбора диапазона.
     # Добавляется в user_content (не в system_prompt — тот кэшируется).
     # Пример: "Начало дела — познакомить зрителя с главными участниками,
@@ -697,9 +711,12 @@ def write_script_for_story(
     if narrative_role and narrative_role.strip():
         role_block = _NARRATIVE_ROLE_BLOCK.format(role=narrative_role.strip())
 
+    visual_mode_block = _VISUAL_MODE_GENERATE_BLOCK if visual_mode == "generate" else ""
+
     user_content = (
         f"Язык закадрового текста (поле 'text'): {language}\n"
         f"Язык визуальных описаний (поле 'visuals'): ENGLISH ONLY\n"
+        f"{visual_mode_block}"
         f"Целевая длительность ролика: {duration_minutes} минут "
         f"(~{target_chars} символов текста озвучки, допуск ±10%)\n"
         f"{role_block}\n"

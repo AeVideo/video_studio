@@ -20,10 +20,26 @@ Pexels), а не текст озвучки. Так подбор видео оп�
 
 import argparse
 import json
-from typing import List, Dict
+import re
+from typing import List, Dict, Optional, Tuple
+
+_VISUAL_TAG_RE = re.compile(r"^\[(STATIC|DYNAMIC)\]\s*(.*)$")
 
 
-def expand_scene_to_shots(scene: Dict, visuals: List[str], provider: str = "pexels") -> List[Dict]:
+def _parse_visual(raw: str, visual_mode: str) -> Tuple[str, str, Optional[str]]:
+    """'[DYNAMIC] текст' -> ('текст', 'generate', 'dynamic').
+    Если visual_mode != 'generate' -> ('текст', 'stock', None), тег не ищется.
+    Тег не найден внутри generate-режима (старый проект / сбой парсинга) ->
+    дефолт 'dynamic', безопаснее для просмотра, чем молчаливый static."""
+    if visual_mode != "generate":
+        return raw.strip(), "stock", None
+    m = _VISUAL_TAG_RE.match(raw.strip())
+    if not m:
+        return raw.strip(), "generate", "dynamic"
+    return m.group(2), "generate", m.group(1).lower()
+
+
+def expand_scene_to_shots(scene: Dict, visuals: List[str], visual_mode: str = "stock", provider: str = "pexels") -> List[Dict]:
     if not visuals:
         # нет визуальных описаний — используем сцену как единственный шот
         # с текстом озвучки как fallback (лучше, чем совсем ничего)
@@ -32,7 +48,9 @@ def expand_scene_to_shots(scene: Dict, visuals: List[str], provider: str = "pexe
             "text": scene["text"],
             "start": scene["start"],
             "end": scene["end"],
-            "provider": provider,  # задел на будущий роутер pexels/flow/hybrid
+            "provider": provider,
+            "source": "stock" if visual_mode != "generate" else "generate",
+            "render": None,
         }]
 
     start, end = scene["start"], scene["end"]
@@ -44,7 +62,8 @@ def expand_scene_to_shots(scene: Dict, visuals: List[str], provider: str = "pexe
 
     shots = []
     shot_idx = 1
-    for i, visual_text in enumerate(visuals):
+    for i, raw_visual in enumerate(visuals):
+        visual_text, source, render = _parse_visual(raw_visual, visual_mode)
         shot_start = round(start + i * step, 2)
         shot_end = round(start + (i + 1) * step, 2)
         duration = shot_end - shot_start
@@ -56,6 +75,8 @@ def expand_scene_to_shots(scene: Dict, visuals: List[str], provider: str = "pexe
                 "start": shot_start,
                 "end": shot_end,
                 "provider": provider,
+                "source": source,
+                "render": render,
             })
             shot_idx += 1
         else:
@@ -71,6 +92,8 @@ def expand_scene_to_shots(scene: Dict, visuals: List[str], provider: str = "pexe
                     "start": sub_start,
                     "end": sub_end,
                     "provider": provider,
+                    "source": source,
+                    "render": render,
                 })
                 shot_idx += 1
     return shots

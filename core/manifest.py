@@ -27,6 +27,7 @@ class ProjectManifest:
     def create(cls, project_dir: str, source: Dict, config: Dict) -> "ProjectManifest":
         os.makedirs(project_dir, exist_ok=True)
         config.setdefault("content_mode", "documentary")
+        config.setdefault("visual_mode", "stock")
         config.setdefault("aspect_ratio", "16:9")
         m = cls(project_dir)
         m.data = {
@@ -47,6 +48,7 @@ class ProjectManifest:
             m.data = json.load(f)
         m.data.setdefault("config", {})
         m.data["config"].setdefault("content_mode", "documentary")
+        m.data["config"].setdefault("visual_mode", "stock")
         m.data["config"].setdefault("aspect_ratio", "16:9")
         return m
 

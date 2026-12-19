@@ -223,6 +223,7 @@ class MainWindow(QMainWindow):
             worker = ScriptWorker(
                 book_path, config.get("duration_minutes"), config.get("language"),
                 project_dir, content_mode=config.get("content_mode", "documentary"),
+                visual_mode=config.get("visual_mode", "stock"),
             )
             worker.log_line.connect(self.screen_new_project.update_script_status)
             worker.finished_ok.connect(self._on_script_done)
@@ -353,7 +354,7 @@ class MainWindow(QMainWindow):
         slug = slug.strip('-')[:60]
         return slug or 'project'
 
-    def _on_create_project(self, book_path, language, duration_minutes, content_mode, aspect_ratio):
+    def _on_create_project(self, book_path, language, duration_minutes, content_mode, aspect_ratio, visual_mode):
         raw_name = os.path.splitext(os.path.basename(book_path))[0]
         project_id = self._slugify(raw_name)
         # Если папка уже существует — добавляем суффикс чтобы не затереть старый проект
@@ -369,11 +370,13 @@ class MainWindow(QMainWindow):
             project_dir,
             source={"type": "book", "path": book_path},
             config={"language": language, "duration_minutes": duration_minutes,
-                    "content_mode": content_mode, "aspect_ratio": aspect_ratio},
+                    "content_mode": content_mode, "aspect_ratio": aspect_ratio,
+                    "visual_mode": visual_mode},
         )
         self.manifest.set_stage("script", "running")
 
-        worker = ScriptWorker(book_path, duration_minutes, language, project_dir, content_mode=content_mode)
+        worker = ScriptWorker(book_path, duration_minutes, language, project_dir,
+                              content_mode=content_mode, visual_mode=visual_mode)
         worker.audio_path = getattr(self.screen_new_project, "_pending_audio_path", "")
         worker.duration_secs = getattr(self.screen_new_project, "_pending_duration_secs", 0)
         worker.log_line.connect(self.screen_new_project.update_script_status)
