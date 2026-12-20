@@ -337,7 +337,13 @@ class MatchWorker(QThread):
                         if s.get("footage"):
                             results.append(s)
                             done_ids.add(s["id"])
-                            used_ids.add(s["footage"]["pexels_id"])
+                            # pexels_id есть только у source="stock" (Pexels/Pixabay);
+                            # у source="generate" (SD) в footage лежит video_id, не
+                            # pexels_id — .get() вместо [...] чтобы не падать и не
+                            # обнулять ВЕСЬ прогресс из-за одного generate-шота.
+                            pid = s["footage"].get("pexels_id")
+                            if pid:
+                                used_ids.add(pid)
                     if done_ids:
                         print(f"    Resume: пропускаем {len(done_ids)} уже обработанных сцен")
                 except Exception as e:
