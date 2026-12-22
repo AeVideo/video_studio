@@ -38,9 +38,13 @@ def _has_nvenc() -> bool:
     if os.environ.get("VIDEO_STUDIO_FORCE_LIBX264"):
         return False
     if _NVENC_AVAILABLE is None:
+        # 64x64 ломает тест на некоторых GPU — у h264_nvenc есть минимальное
+        # разрешение кодирования, и слишком маленький тестовый кадр даёт
+        # ложноотрицательный результат ("Invalid argument"), а не честную
+        # проверку доступности энкодера. 320x240 — безопасный запас.
         test_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.1",
+            "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.1",
         ] + NVENC_ARGS + ["-f", "null", "-"]
         try:
             result = subprocess.run(test_cmd, capture_output=True, text=True, timeout=15)
